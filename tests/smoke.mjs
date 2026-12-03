@@ -298,6 +298,34 @@ await check('Effort per set: one-tap rating, hold weight after Max, heavier fati
   expect(hard > plain, `Max sets tire more (${hard}% vs ${plain}%)`);
 });
 
+// ---------------------------------------------------------------- rotation plans
+await check('Rotation plan: next after the last one done, shown on Plan and Today', async () => {
+  const rt = (id, name, exName, muscle, k) => ({ id, name, createdAt: k, exercises: [{ name: exName, muscle, sets: 3, reps: 8 }] });
+  const routines = [rt('push', 'Push', 'Bench press', 'Chest', 1), rt('pull', 'Pull', 'Barbell row', 'Back', 2), rt('legs', 'Legs', 'Squat', 'Legs', 3)];
+  // Fixed weekdays → Rotation: starts from the weekly plan's order.
+  await seed({ routines, settings: { plan: { days: ['push', null, 'pull', null, 'legs', null, null] } },
+    workouts: [{ ...done('w1', 2, [ex('Bench press', 'Chest', [[60, 8]])]), routine: 'Push', routineId: 'push' }] }, '#plan');
+  await page.locator('[data-action="plan-mode"][data-m="rotation"]').click(); await sleep(500);
+  let d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.settings.plan.mode === 'rotation' && d.settings.plan.order.join() === 'push,pull,legs', `order from the week: ${JSON.stringify(d.settings.plan)}`);
+  expect(d.settings.plan.days.join() === 'push,,pull,,legs,,', 'weekday plan kept for switching back');
+  let text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  expect(/Next: B Pull/i.test(text), `Plan shows Next: B (got ${text.slice(0, 200)})`);
+  await page.evaluate(() => { location.hash = '#today'; }); await sleep(600);
+  expect(/Next: Pull/.test(await page.locator('.today-line').first().innerText()), 'Today shows Next: Pull');
+  expect(/Next up\s+Pull/.test(await page.locator('.tw-strip').innerText()), 'This week strip shows the next one');
+  // Move Legs above Pull → Legs is next.
+  await page.evaluate(() => { location.hash = '#plan'; }); await sleep(500);
+  await page.locator('[data-action="rot-move"][data-i="2"][data-d="-1"]').click(); await sleep(500);
+  text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  expect(/Next: B Legs/i.test(text), 'reordered: Legs is next');
+  // Back to fixed weekdays and again to rotation: both plans survive.
+  await page.locator('[data-action="plan-mode"][data-m="fixed"]').click(); await sleep(400);
+  await page.locator('[data-action="plan-mode"][data-m="rotation"]').click(); await sleep(400);
+  d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.settings.plan.order.join() === 'push,legs,pull' && d.settings.plan.days[0] === 'push', 'both plans kept');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

@@ -570,7 +570,14 @@ const REGION_TIPS = {
 /** Monday 00:00 of the week `back` weeks ago (0 = this week). */
 const weekStartBack = (back) => { const d = startOfWeek(); d.setDate(d.getDate() - 7 * back); return d; };
 /** Gym sessions you planned per week (routines on your weekly plan). */
-const plannedRoutines = () => planDays().map(routineById).filter(Boolean);
+/** The routines one week of your plan holds (rotation: the next ones in order, as many as you train per week). */
+function plannedRoutines() {
+  if (!isRotation()) return planDays().map(routineById).filter(Boolean);
+  const order = rotationOrder();
+  if (!order.length) return [];
+  const start = Math.max(0, order.indexOf(rotationNext()?.id));
+  return Array.from({ length: rotationPerWeek() }, (_, k) => routineById(order[(start + k) % order.length]));
+}
 const plannedPerWeek = () => plannedRoutines().length;
 const isGymDone = (w) => w.type === 'Gym' && (w.exercises ?? []).some((e) => workSets(e).some((x) => x.reps > 0));
 
@@ -676,6 +683,7 @@ function weeklyReviewCard() {
 const SHORT_DAY = (i) => DAY_NAMES[i].slice(0, 3);
 /** The next planned gym session: { routine, when } ("Today", "Tomorrow", "Thu"), or null. */
 function nextPlanned() {
+  if (isRotation()) { const r = rotationNext(); return r ? { routine: r, when: '' } : null; }
   const days = planDays();
   const today = dayIndex();
   const doneToday = Boolean(activeSession()) || doneWorkouts().some((w) => isToday(w.at) && isGymDone(w));
@@ -701,7 +709,7 @@ function thisWeekStrip() {
   return `<section class="card tw-strip" aria-label="This week">
     ${cell('gym', 'var(--train)', 'This week', `${gym}${planned ? `<i> of ${planned}</i>` : `<i> ${gym === 1 ? 'workout' : 'workouts'}</i>`}${other ? `<i> +${other}</i>` : ''}`)}
     ${days >= 3 ? cell('flame', 'var(--warning)', 'In a row', `${days}<i> days</i>`) : cell('flame', 'var(--warning)', 'Streak', `${weeks}<i> ${weeks === 1 ? 'week' : 'weeks'}</i>`)}
-    ${next ? cell('calendar', 'var(--water)', `Next · ${next.when}`, esc(next.routine.name), 'data-tab="plan"')
+    ${next ? cell('calendar', 'var(--water)', next.when ? `Next · ${next.when}` : 'Next up', esc(next.routine.name), 'data-tab="plan"')
       : cell('calendar', 'var(--text-3)', 'Next', '<i>Not planned</i>', 'data-tab="plan"')}
   </section>`;
 }
@@ -758,12 +766,12 @@ function trainView() {
       ${live ? liveBanner(live) : `
       <section class="card start-card">
         <div class="tile-icon" style="--c:var(--train);width:52px;height:52px;border-radius:16px">${icon('gym', 26)}</div>
-        ${planned ? `<div class="row-main"><div class="eyebrow" style="color:var(--water)">Today's plan${doneToday ? ' · done' : ''}</div><div class="card-title">${esc(planned.name)}</div>
+        ${planned ? `<div class="row-main"><div class="eyebrow" style="color:var(--water)">${isRotation() ? 'Next in rotation' : `Today's plan${doneToday ? ' · done' : ''}`}</div><div class="card-title">${esc(planned.name)}</div>
           <div class="card-sub">${esc(`${routineMuscles(planned).join(' · ')} · ${plural(planned.exercises.length, 'exercise')} · ${plural(routineSets(planned), 'set')}`)}</div></div>
         <button class="btn tint press" style="--c:var(--train);margin-top:14px" data-action="start-routine" data-id="${esc(planned.id)}">${icon('bolt', 18, 2.2)}Start ${esc(planned.name)}</button>
         <button class="btn ghost press" style="margin-top:10px" data-action="start-session">${icon('gym', 18)}Pick muscles instead</button>`
         : `<div class="row-main"><div class="card-title">Gym session</div>
-          <div class="card-sub">${planDays()[dayIndex()] === 'rest' ? 'Rest day in your plan. Train anyway, or pick a routine.' : sortedRoutines().length ? 'Nothing planned today. Start a workout, then save it to your plan.' : "Pick today's muscles, then log every set as you go."}</div></div>
+          <div class="card-sub">${restToday() ? 'Rest day in your plan. Train anyway, or pick a routine.' : sortedRoutines().length ? 'Nothing planned today. Start a workout, then save it to your plan.' : "Pick today's muscles, then log every set as you go."}</div></div>
         <button class="btn tint press" style="--c:var(--train);margin-top:14px" data-action="start-session">${icon('bolt', 18, 2.2)}Start workout</button>`}
         <button class="btn ghost press" style="margin-top:10px" data-action="quick-log">${icon('run', 18)}Log run, walk, yoga…</button>
         <button class="text-btn" style="margin:6px auto 0;display:flex;align-items:center;gap:6px" data-action="backfill">${icon('calendar', 16)}Log a past gym session</button>
@@ -1915,7 +1923,25 @@ const planDays = () => { const p = data().settings.plan?.days; return Array.from
 /** The gym workout you finished on a date (latest first), if it has exercises. */
 const gymWorkoutOn = (date) => doneWorkouts().filter((w) => sameDay(w.at, date) && (w.exercises ?? []).some((e) => exSets(e).some((x) => x.reps > 0))).sort((a, b) => b.at - a.at)[0] ?? null;
 const workoutLabel = (w) => w.routine || (w.muscles ?? []).join(' & ') || 'Workout';
-const todaysRoutine = () => routineById(planDays()[dayIndex()]);
+/* Plan modes. settings.plan = { days: [7 weekdays], mode: 'rotation' | undefined (fixed), order: [routine ids], perWeek } */
+const planSettings = () => data().settings.plan ?? {};
+const isRotation = () => planSettings().mode === 'rotation';
+/** The plan with some fields changed (always save the whole plan, so switching modes keeps the other one). */
+const planWith = (patch) => ({ days: planDays(), ...planSettings(), ...patch });
+const rotationOrder = () => (Array.isArray(planSettings().order) ? planSettings().order : []).filter((id) => routineById(id));
+const rotLetter = (i) => String.fromCharCode(65 + (i % 26));
+const routineIdOf = (w) => w.routineId ?? routineForWorkout(w)?.id ?? null;
+/** Rotation: the routine after the last one you finished (A → B → C → A …), whatever the weekday. */
+function rotationNext() {
+  const order = rotationOrder();
+  if (!order.length) return null;
+  const last = doneWorkouts().filter(isGymDone).sort((a, b) => b.at - a.at).map(routineIdOf).find((id) => order.includes(id));
+  return routineById(last ? order[(order.indexOf(last) + 1) % order.length] : order[0]);
+}
+/** Gym sessions per week in rotation mode (for "done of planned" and weekly targets). */
+const rotationPerWeek = () => { const n = Number(planSettings().perWeek); return n >= 1 && n <= 7 ? n : Math.max(1, Math.min(7, rotationOrder().length || 3)); };
+const todaysRoutine = () => (isRotation() ? rotationNext() : routineById(planDays()[dayIndex()]));
+const restToday = () => !isRotation() && planDays()[dayIndex()] === 'rest';
 const routineMuscles = (r) => [...new Set((r?.exercises ?? []).map((e) => e.muscle))];
 const routineSets = (r) => sum(r?.exercises ?? [], (e) => e.sets);
 let planTab = 'schedule';
@@ -1935,8 +1961,12 @@ function planView() {
     </section>`;
 
   let body;
-  if (planTab === 'schedule') {
-    body = `${routines.length ? '' : starter}
+  const modeTabs = routines.length ? `<div class="seg-tabs small plan-mode" role="tablist" aria-label="How your plan repeats">${[['fixed', 'Fixed weekdays'], ['rotation', 'Rotation']].map(([m, l]) => `
+    <button class="press" role="tab" data-action="plan-mode" data-m="${m}" aria-selected="${(isRotation() ? 'rotation' : 'fixed') === m}">${l}</button>`).join('')}</div>` : '';
+  if (planTab === 'schedule' && isRotation()) {
+    body = `${modeTabs}${rotationBody(ws)}`;
+  } else if (planTab === 'schedule') {
+    body = `${routines.length ? modeTabs : starter}
       <span class="label">This week</span>
       ${days.map((id, i) => {
         const r = routineById(id);
@@ -1967,18 +1997,79 @@ function planView() {
   } else {
     body = routines.length ? `${routines.map((r) => {
       const onDays = days.map((id, i) => (id === r.id ? DAY_NAMES[i].slice(0, 3) : null)).filter(Boolean);
+      const rotAt = isRotation() ? rotationOrder().indexOf(r.id) : -1;
       return `<div class="routine-wrap"><button class="card routine-card press" data-action="routine-open" data-id="${esc(r.id)}">
         <div class="goal-top"><div class="row-main"><div class="row-title">${esc(r.name)}</div>
           <div class="row-sub">${esc(routineMuscles(r).join(' · '))}</div></div>
           <span class="faint">${icon('right', 18)}</span></div>
         <div class="routine-ex">${r.exercises.slice(0, 4).map((e) => `<span>${e.link || r.exercises[r.exercises.indexOf(e) - 1]?.link ? '<i class="ss-dot" title="Superset"></i>' : ''}${esc(e.name)} <b class="num">${e.sets} × ${repsText(e)}</b></span>`).join('')}${r.exercises.length > 4 ? `<span class="faint">+${r.exercises.length - 4} more</span>` : ''}</div>
-        <div class="goal-meta"><span class="num">${plural(r.exercises.length, 'exercise')} · ${plural(routineSets(r), 'set')}</span><span>${onDays.length ? esc(onDays.join(', ')) : 'Not scheduled'}</span></div>
+        <div class="goal-meta"><span class="num">${plural(r.exercises.length, 'exercise')} · ${plural(routineSets(r), 'set')}</span><span>${isRotation() ? (rotAt >= 0 ? `Rotation ${rotLetter(rotAt)}` : 'Not in rotation') : onDays.length ? esc(onDays.join(', ')) : 'Not scheduled'}</span></div>
       </button>${isOwner ? `<button type="button" class="routine-share press" data-action="routine-share" data-id="${esc(r.id)}">${icon('share', 15, 2)}Share</button>` : ''}</div>`;
     }).join('')}
       <button class="btn ghost press" data-action="routine-new">${icon('plus', 18, 2.4)}New routine</button>` : starter;
   }
-  return `${head(viewing ? `${memberName(viewing.email)}’s weekly routine` : 'Your weekly routine', 'Plan', planTab === 'routines' ? addBtn('routine-new', 'New routine') : '')}
+  return `${head(viewing ? `${memberName(viewing.email)}’s ${isRotation() ? 'rotation' : 'weekly routine'}` : isRotation() ? 'Your rotation' : 'Your weekly routine', 'Plan', planTab === 'routines' ? addBtn('routine-new', 'New routine') : '')}
     <div class="stack">${tabs}${body}</div>`;
+}
+
+/** Plan → Schedule in rotation mode: the order, what's next, and how many sessions a week. */
+function rotationBody(ws) {
+  const order = rotationOrder();
+  const next = rotationNext();
+  const weekStart = startOfWeek().getTime();
+  const doneWeek = ws.filter((w) => w.at >= weekStart && isGymDone(w)).length;
+  const per = rotationPerWeek();
+  const rows = order.map((id, i) => {
+    const r = routineById(id);
+    const isNext = next?.id === id;
+    return `<div class="card row rot-row ${isNext ? 'is-next' : ''}">
+      <span class="rot-letter">${rotLetter(i)}</span>
+      <button type="button" class="row-main rot-open press" data-action="routine-open" data-id="${esc(id)}"><div class="row-title">${esc(r.name)}</div>
+        <div class="row-sub">${esc(`${routineMuscles(r).join(' · ')} · ${plural(r.exercises.length, 'exercise')}`)}</div></button>
+      ${isNext ? '<span class="pill">Next</span>' : ''}
+      <div class="rot-ctrl">
+        <button type="button" class="x-btn press" data-action="rot-move" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(r.name)} up">${icon('up', 16, 2.2)}</button>
+        <button type="button" class="x-btn press" data-action="rot-move" data-i="${i}" data-d="1" ${i === order.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(r.name)} down">${icon('down', 16, 2.2)}</button>
+        <button type="button" class="x-btn press" data-action="rot-remove" data-i="${i}" aria-label="Take ${esc(r.name)} out of the rotation">${icon('x', 16)}</button>
+      </div></div>`;
+  }).join('');
+  const missing = sortedRoutines().filter((r) => !order.includes(r.id));
+  return `<p class="muted small rot-lead">Your routines repeat in order, whatever the weekday. After you finish one, the next one comes up.</p>
+    ${next ? `<section class="card rot-next">
+      <div class="eyebrow" style="color:var(--water)">Next: ${rotLetter(order.indexOf(next.id))}</div>
+      <div class="card-title">${esc(next.name)}</div>
+      <div class="card-sub">${esc(`${routineMuscles(next).join(' · ')} · ${plural(routineSets(next), 'set')}`)}</div>
+      ${!activeSession() && !viewing ? `<button class="btn tint press" style="--c:var(--train);margin-top:12px" data-action="start-routine" data-id="${esc(next.id)}">${icon('bolt', 18, 2.2)}Start ${esc(next.name)}</button>` : ''}
+    </section>` : ''}
+    <span class="label">Order</span>
+    ${rows || `<section class="card">${emptyState('calendar', 'Add routines to your rotation.')}</section>`}
+    ${missing.length ? `<button class="btn ghost press" data-action="rot-add">${icon('plus', 18, 2.4)}Add a routine to the rotation</button>` : ''}
+    <span class="label">Gym sessions per week</span>
+    <div class="seg-tabs small" role="tablist">${[2, 3, 4, 5, 6].map((n) => `
+      <button class="press" role="tab" data-action="rot-per-week" data-n="${n}" aria-selected="${per === n}">${n}</button>`).join('')}</div>
+    <p class="muted small" style="margin-top:8px">This week: ${doneWeek} of ${per} done. Used for your weekly targets and review.</p>`;
+}
+/** Switch between fixed weekdays and rotation. The first switch to rotation starts from your weekly plan's order. */
+function setPlanMode(mode) {
+  if (mode === (isRotation() ? 'rotation' : 'fixed')) return;
+  if (mode !== 'rotation') { write(store.saveSettings({ plan: planWith({ mode: 'fixed' }) }), 'Plan: fixed weekdays'); return; }
+  let order = rotationOrder();
+  if (!order.length) {
+    order = [...new Set(planDays().filter((id) => id && id !== 'rest'))];
+    if (!order.length) order = sortedRoutines().map((r) => r.id);
+  }
+  const perWeek = Number(planSettings().perWeek) || Math.max(2, Math.min(6, planDays().filter((id) => id && id !== 'rest').length || order.length));
+  write(store.saveSettings({ plan: planWith({ mode: 'rotation', order, perWeek }) }), 'Plan: rotation');
+}
+function saveRotation(order, msg) { write(store.saveSettings({ plan: planWith({ order }) }), msg); }
+function rotationAddSheet() {
+  const order = rotationOrder();
+  const missing = sortedRoutines().filter((r) => !order.includes(r.id));
+  openSheet('Add to rotation', `<section class="card">${missing.map((r) => `<button type="button" class="row press" data-action="rot-pick" data-id="${esc(r.id)}">
+      <div class="tile-icon" style="--c:var(--water)">${icon('gym', 19)}</div>
+      <div class="row-main"><div class="row-title">${esc(r.name)}</div><div class="row-sub">${esc(routineMuscles(r).join(' · '))}</div></div>
+      <span class="faint">${icon('plus', 18)}</span></button>`).join('')}</section>
+    <p class="muted small" style="margin-top:12px">It goes at the end of the order (${rotLetter(order.length)}).</p>`, null, '', 'var(--water)');
 }
 
 const exNames = (list) => [...new Set((list ?? []).map((e) => normName(e.name)))].sort().join('|');
@@ -2028,7 +2119,7 @@ function saveWorkoutAsRoutine(wid) {
     if (linked) {
       if (!(di >= 0)) return true;
       next[di] = linked.id;
-      write(store.saveSettings({ plan: { days: next } }), `${linked.name} is now your ${DAY_NAMES[di]} routine`);
+      write(store.saveSettings({ plan: planWith({ days: next }) }), `${linked.name} is now your ${DAY_NAMES[di]} routine`);
       return true;
     }
     let name = clean(f.get('name'), 40) || workoutLabel(w);
@@ -2037,7 +2128,7 @@ function saveWorkoutAsRoutine(wid) {
     write(store.set('routines', id, { name, exercises, createdAt: Date.now(), fromWorkout: w.id }));
     if (di >= 0) {
       next[di] = id;
-      write(store.saveSettings({ plan: { days: next } }), `${name} saved · every ${DAY_NAMES[di]}`);
+      write(store.saveSettings({ plan: planWith({ days: next }) }), `${name} saved · every ${DAY_NAMES[di]}`);
     } else toast(`${name} saved to your routines`);
     return true;
   }, linked ? 'Done' : 'Save', 'var(--water)');
@@ -2052,7 +2143,7 @@ function planFromWorkout(i, wid, btn) {
   const existing = routineForWorkout(w);
   if (existing) {
     const days = planDays(); days[i] = existing.id;
-    write(store.saveSettings({ plan: { days } }), `${existing.name} is now your ${DAY_NAMES[i]} routine`);
+    write(store.saveSettings({ plan: planWith({ days }) }), `${existing.name} is now your ${DAY_NAMES[i]} routine`);
     closeSheet();
     return;
   }
@@ -2063,7 +2154,7 @@ function planFromWorkout(i, wid, btn) {
   const id = makeId();
   const days = planDays(); days[i] = id;
   write(store.set('routines', id, { name, exercises, createdAt: Date.now(), fromWorkout: w.id }));
-  write(store.saveSettings({ plan: { days } }), `Saved as your ${DAY_NAMES[i]} routine`);
+  write(store.saveSettings({ plan: planWith({ days }) }), `Saved as your ${DAY_NAMES[i]} routine`);
   closeSheet();
 }
 
@@ -2098,7 +2189,7 @@ function planDaySheet(i) {
   `, (form, f) => {
     const next = [...days];
     next[i] = f.get('routine') || null;
-    write(store.saveSettings({ plan: { days: next } }), next[i] === 'rest' ? `${DAY_NAMES[i]}: rest day` : next[i] ? `${DAY_NAMES[i]}: ${routineById(next[i])?.name}` : `${DAY_NAMES[i]}: not planned`);
+    write(store.saveSettings({ plan: planWith({ days: next }) }), next[i] === 'rest' ? `${DAY_NAMES[i]}: rest day` : next[i] ? `${DAY_NAMES[i]}: ${routineById(next[i])?.name}` : `${DAY_NAMES[i]}: not planned`);
   }, 'Save', 'var(--water)');
 }
 
@@ -2243,14 +2334,15 @@ async function sendShareRoutine(btn) {
         if (withDays) {
           const mine = store.data.settings.plan?.days;
           const next = Array.from({ length: 7 }, (_, i) => (days.includes(i) ? routine.id : (Array.isArray(mine) ? mine[i] ?? null : null)));
-          await (store._saveSettings ?? store.saveSettings)({ plan: { days: next } });
+          await (store._saveSettings ?? store.saveSettings)({ plan: { ...(store.data.settings.plan ?? {}), days: next } });
         }
       } else {
         await store.memberWrite(uid, 'set', 'routines', routine.id, copy);
         if (withDays) {
-          const theirs = (await memberData(uid, true)).settings.plan?.days;
+          const theirPlan = (await memberData(uid, true)).settings.plan ?? {};
+          const theirs = theirPlan.days;
           const next = Array.from({ length: 7 }, (_, i) => (days.includes(i) ? routine.id : (Array.isArray(theirs) ? theirs[i] ?? null : null)));
-          await store.memberSettings(uid, { plan: { days: next } });
+          await store.memberSettings(uid, { plan: { ...theirPlan, days: next } });
         }
         memberCache.delete(uid);
       }
@@ -2350,7 +2442,7 @@ function saveRoutine() {
     write(store.set('routines', id, { name, exercises, createdAt: Date.now() }), 'Routine created');
     if (d.forDay !== null) {
       const days = planDays(); days[d.forDay] = id;
-      write(store.saveSettings({ plan: { days } }));
+      write(store.saveSettings({ plan: planWith({ days }) }));
     }
   }
   routineDraft = null;
@@ -2636,7 +2728,7 @@ function regionSets(start, end) {
 }
 function plannedRegionSets(weeks) {
   const counts = Object.fromEntries(MAP_REGIONS.map((r) => [r.id, 0]));
-  for (const id of planDays()) for (const e of routineById(id)?.exercises ?? []) addSets(counts, musclesFor(e.name, e.muscle), e.sets * weeks);
+  for (const r of plannedRoutines()) for (const e of r.exercises ?? []) addSets(counts, musclesFor(e.name, e.muscle), e.sets * weeks);
   return counts;
 }
 const fmtSets = (v) => String(Math.round(v * 10) / 10);
@@ -2929,7 +3021,7 @@ function todayPlanLine(rec) {
     const fresh = rec.targets.length ? rec.targets.map((r) => `${regionById(r)?.name ?? r} ${fatiguePct(fatigueLoads()[r])}%`).slice(0, 2).join(' · ') : '';
     const swap = viewing ? null : swapSuggestion(rec.planned);
     return `<div class="today-line">
-      <span><b>Today: ${esc(rec.planned.name)}</b>${fresh ? `<small>Fatigue: ${esc(fresh)}</small>` : ''}</span>
+      <span><b>${isRotation() ? 'Next' : 'Today'}: ${esc(rec.planned.name)}</b>${isRotation() ? `<small>${rotLetter(rotationOrder().indexOf(rec.planned.id))} in your rotation${fresh ? ` · Fatigue: ${esc(fresh)}` : ''}</small>` : fresh ? `<small>Fatigue: ${esc(fresh)}</small>` : ''}</span>
       <button class="btn tint press" style="--c:var(--train)" data-action="start-routine" data-id="${esc(rec.planned.id)}">${icon('bolt', 16, 2.2)}Start</button>
     </div>
     ${swap ? `<button type="button" class="swap-line press" data-action="swap-today" data-id="${esc(swap.alt.id)}">
@@ -2939,9 +3031,8 @@ function todayPlanLine(rec) {
       <span class="pill swap-pill">Swap</span></button>` : ''}`;
   }
   const tired = rec.worst && rec.worst[1] >= 30 ? `${regionById(rec.worst[0])?.name} recovering (${rec.worst[1]}%)` : 'everything fresh';
-  const restToday = planDays()[dayIndex()] === 'rest';
   return `<div class="today-line">
-    <span><b>${restToday ? 'Rest day' : 'No plan today'}</b><small>${esc(tired)}</small></span>
+    <span><b>${restToday() ? 'Rest day' : 'No plan today'}</b><small>${esc(tired)}</small></span>
     <button class="btn ghost press" data-action="start-session">${icon('gym', 16)}Train anyway</button>
   </div>`;
 }
@@ -3265,7 +3356,10 @@ function aiContext() {
   if (top.length) L.push(`Best lifts (est. 1RM from best set): ${top.map((x) => `${x.name} ${r1(x.e1)} kg (${fmtKg(x.kg)}×${x.reps}, ${fmtDate(x.at)})`).join('; ')}.`);
 
   const days = planDays();
-  if (days.some(Boolean)) {
+  if (isRotation() && rotationOrder().length) {
+    L.push('', '## Plan (rotation, any weekday)', `Order: ${rotationOrder().map((id, i) => `${rotLetter(i)} ${routineById(id).name}`).join(' → ')}. Next: ${rotationNext()?.name}. About ${rotationPerWeek()} gym sessions a week.`);
+    for (const r of sortedRoutines()) L.push(`- ${r.name}: ${r.exercises.map((e) => `${e.name} ${e.sets}×${repsText(e)}`).join(', ')}`);
+  } else if (days.some(Boolean)) {
     L.push('', '## Weekly plan', DAY_NAMES.map((n, i) => `${n}: ${days[i] === 'rest' ? 'rest' : routineById(days[i])?.name ?? 'not planned'}`).join(', '));
     for (const r of sortedRoutines()) L.push(`- ${r.name}: ${r.exercises.map((e) => `${e.name} ${e.sets}×${repsText(e)}`).join(', ')}`);
   } else L.push('', '## Weekly plan', 'No plan set up yet.');
@@ -4095,7 +4189,7 @@ function startSessionSheet() {
       <div class="row-main"><div class="row-title">${esc(r.name)}</div><div class="row-sub">${esc(`${routineMuscles(r).join(' · ')} · ${plural(r.exercises.length, 'exercise')}`)}</div></div>
       <span class="faint">${icon('right', 18)}</span></button>`;
   openSheet('Start workout', `
-    ${planned ? `<span class="label">Today's plan</span>${routineBtn(planned, true)}` : ''}
+    ${planned ? `<span class="label">${isRotation() ? 'Next in your rotation' : "Today's plan"}</span>${routineBtn(planned, true)}` : ''}
     ${others.length ? `<span class="label">${planned ? 'Or another routine' : 'Your routines'}</span><section class="card">${others.map((r) => routineBtn(r, false)).join('')}</section>` : ''}
     <div class="detail-hero" style="${planned || others.length ? 'margin-top:18px' : ''}"><div class="tile-icon" style="--c:var(--train)">${icon('gym', 28)}</div>
       <h3>${planned || others.length ? 'Or pick muscles' : 'What are you training today?'}</h3>
@@ -5022,13 +5116,24 @@ const ACTIONS = {
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
   'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
   'plan-day': (el) => planDaySheet(Number(el.dataset.i)),
+  'plan-mode': (el) => setPlanMode(el.dataset.m),
+  'rot-add': () => rotationAddSheet(),
+  'rot-pick': (el) => { closeSheet(); const r = routineById(el.dataset.id); if (r) saveRotation([...rotationOrder().filter((id) => id !== r.id), r.id], `${r.name} added to the rotation`); },
+  'rot-remove': (el) => { const o = rotationOrder(); const r = routineById(o[Number(el.dataset.i)]); saveRotation(o.filter((_, k) => k !== Number(el.dataset.i)), r ? `${r.name} taken out of the rotation` : ''); },
+  'rot-move': (el) => {
+    const o = [...rotationOrder()]; const i = Number(el.dataset.i); const j = i + Number(el.dataset.d);
+    if (j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    saveRotation(o);
+  },
+  'rot-per-week': (el) => write(store.saveSettings({ plan: planWith({ perWeek: Number(el.dataset.n) }) }), `${el.dataset.n} gym sessions a week`),
   'routine-new': (el) => routineEditor(null, el.dataset.day !== undefined ? Number(el.dataset.day) : null),
   'routine-open': (el) => routineEditor(el.dataset.id),
   'routine-del': async (el) => {
     const r = routineById(el.dataset.id);
     if (!r || !(await askConfirm({ title: `Delete “${r.name}”?`, message: 'It’s removed from your plan too. Your logged workouts stay.' }))) return;
     const days = planDays().map((id) => (id === r.id ? null : id));
-    write(store.saveSettings({ plan: { days } }));
+    write(store.saveSettings({ plan: planWith({ days, order: rotationOrder().filter((id) => id !== r.id) }) }));
     write(store.remove('routines', r.id), 'Routine deleted');
     closeSheet();
   },

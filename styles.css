@@ -1711,3 +1711,18 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .rpe-opt.r10, .rpe-tag.r10 { color: #ff7b7b; }
 .rpe-opt.r6, .rpe-tag.r6 { color: var(--good); }
 .rpe-tag { flex: none; padding: 3px 8px; border-radius: 999px; border: 0; background: var(--surface-3); color: var(--text-2); font: inherit; font-size: 11px; font-weight: 700; }
+
+/* ---------- Plan: rotation mode ---------- */
+.plan-mode { margin-bottom: 2px; }
+.rot-lead { margin: 2px 2px 0; }
+.rot-next .card-title { font-size: 19px; margin-top: 4px; }
+.rot-next .card-sub { margin-top: 2px; }
+.rot-row { gap: 10px; padding: 10px 6px 10px 14px; }
+.rot-row.is-next { border-color: color-mix(in srgb, var(--water) 45%, transparent); }
+.rot-letter { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; font-weight: 800; font-size: 14px;
+  color: var(--water); background: color-mix(in srgb, var(--water) 16%, transparent); }
+.rot-open { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 0; }
+.rot-ctrl { flex: none; display: flex; }
+.rot-ctrl .x-btn { padding: 6px 4px; }
+.rot-ctrl .x-btn:disabled { opacity: 0.25; }
+.rot-row .pill { padding: 4px 9px; font-size: 11px; background: var(--water); }
