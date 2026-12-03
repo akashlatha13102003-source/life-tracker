@@ -538,6 +538,7 @@ function todayView() {
       ${coachNotesAdminCard()}
       ${weeklyReviewCard()}
       ${thisWeekStrip()}
+      ${backupNudge()}
 
       <section class="card">
         <div class="card-head"><div class="card-title">Training minutes</div><div class="card-sub">Last 7 days</div></div>
@@ -4869,6 +4870,7 @@ function settingsSheet() {
     <div class="stack" style="margin-top:14px;gap:10px">
       ${store.mode === 'cloud' ? `<button type="button" class="btn ghost press" data-action="copy-uid">${icon('copy', 18)}Copy my User ID</button>` : ''}
       <button type="button" class="btn ghost press" data-action="export">${icon('download', 18)}Download a backup</button>
+      <p class="small muted backup-when">${icon(lastBackup() && Date.now() - lastBackup() < BACKUP_EVERY ? 'check' : 'clock', 14, 2.2)}${esc(backupAgo())}. Phones can’t back up files by themselves, so download one about once a week.</p>
       ${viewing ? '' : `<button type="button" class="btn ghost press" data-action="import">${icon('up', 18)}Restore from a backup</button>`}
       ${store.mode === 'cloud' ? `<button type="button" class="btn danger press" data-action="signout">${icon('logout', 18)}Sign out</button>` : ''}
     </div>
@@ -4895,6 +4897,28 @@ function exportBackup() {
   a.download = `life-tracker-backup-${toDateInput(Date.now())}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  // Remember when (in your own settings, even while looking at a member) for the weekly reminder.
+  write((store._saveSettings ?? store.saveSettings)({ lastBackup: Date.now(), backupSnooze: null }), 'Backup downloaded');
+}
+
+/* ---------- Weekly backup reminder (browsers can't save files by themselves) ---------- */
+const BACKUP_EVERY = 7 * 86400000;
+const lastBackup = () => Number(store.data.settings.lastBackup) || 0;
+const backupAgo = () => (lastBackup() ? `Last backup ${fmtAgo(lastBackup())}` : 'No backup yet');
+/** A gentle nudge on Today: no backup for a week (or never, once there's something worth saving). Later = ask again in a week. */
+function backupNudge() {
+  if (viewing) return '';
+  const s = store.data.settings;
+  const now = Date.now();
+  if (Number(s.backupSnooze) > now) return '';
+  const entries = sum(BACKUP_COLS, (c) => (store.data[c] ?? []).length);
+  if (lastBackup() ? now - lastBackup() < BACKUP_EVERY : entries < 10) return '';
+  return `<section class="card backup-nudge">
+    <span class="tile-icon" style="--c:var(--water)">${icon('download', 18)}</span>
+    <div class="row-main"><div class="row-title">${esc(backupAgo())}</div><div class="row-sub">Save a copy of your data once a week</div></div>
+    <div class="bn-actions"><button type="button" class="text-btn" data-action="backup-later">Later</button>
+      <button type="button" class="btn tint press" style="--c:var(--water)" data-action="export">${icon('download', 16, 2.2)}Download</button></div>
+  </section>`;
 }
 
 /**
@@ -5180,6 +5204,7 @@ const ACTIONS = {
   // Plan
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
   'note-write': () => noteSheet(),
+  'backup-later': () => write(store.saveSettings({ backupSnooze: Date.now() + BACKUP_EVERY }), 'We’ll remind you next week'),
   'note-seen': (el) => write(store.update('notes', el.dataset.id, { seen: true, seenAt: Date.now() }), 'Thanks! Your coach will see you read it'),
   'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
   'plan-day': (el) => planDaySheet(Number(el.dataset.i)),

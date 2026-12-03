@@ -1746,3 +1746,14 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .note-sent:first-of-type { border-top: 0; padding-top: 0; }
 .note-sent p { margin: 0 0 4px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-sent .note-seen { color: var(--good); display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
+
+/* ---------- Weekly backup reminder ---------- */
+.backup-nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px; }
+.backup-nudge .tile-icon { width: 36px; height: 36px; border-radius: 12px; }
+.backup-nudge .row-main { flex: 1 1 200px; min-width: 0; }
+.backup-nudge .row-sub { white-space: normal; }
+.bn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
+.bn-actions .text-btn { padding: 8px 10px; font-size: 14px; }
+.bn-actions .btn { width: auto; margin: 0; padding: 9px 16px; font-size: 14px; }
+.backup-when { display: flex; align-items: flex-start; gap: 6px; margin: -2px 4px 0; line-height: 1.35; }
+.backup-when svg { flex: none; margin-top: 1px; }

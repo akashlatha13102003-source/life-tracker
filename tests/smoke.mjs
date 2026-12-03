@@ -378,6 +378,26 @@ await check('Coach notes: admin sends, refusal is handled, member taps Got it', 
   expect(d.notes[0].seen === true && await page.locator('.note-card').count() === 0, 'marked seen and hidden');
 });
 
+// ---------------------------------------------------------------- weekly backup reminder
+await check('Backup reminder: shows after a week, Download clears it, Later snoozes', async () => {
+  const ws = Array.from({ length: 4 }, (_, i) => done(`b${i}`, i + 1, [ex('Bench press', 'Chest', [[60, 8]])]));
+  await seed({ workouts: ws, settings: { lastBackup: now - 9 * DAY } });
+  const nudge = page.locator('.backup-nudge');
+  expect(/Last backup 9 days ago/.test(await nudge.innerText()), 'nudge with the age of the last backup');
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), nudge.locator('[data-action="export"]').click()]);
+  expect(/life-tracker-backup-.*\.json/.test(download.suggestedFilename()), 'backup file downloaded');
+  await sleep(500);
+  let d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(Date.now() - d.settings.lastBackup < 60000 && await page.locator('.backup-nudge').count() === 0, 'saved the time, nudge gone');
+  await act('settings');
+  expect(/Last backup just now/.test(await page.locator('#sheet-root .backup-when').innerText()), 'Settings shows the last backup');
+  await act('sheet-close');
+  await seed({ workouts: ws, settings: { lastBackup: now - 9 * DAY } });
+  await page.locator('.backup-nudge [data-action="backup-later"]').click(); await sleep(500);
+  d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.settings.backupSnooze > Date.now() + 6 * DAY && await page.locator('.backup-nudge').count() === 0, 'Later hides it for a week');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });
