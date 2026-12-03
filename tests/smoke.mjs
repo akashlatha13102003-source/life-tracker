@@ -9,11 +9,21 @@ const DAY = 864e5;
 const results = [];
 const appErrors = [];
 
-const browser = await chromium.launch();
+// CHROMIUM_PATH: optional, to use a browser already on this computer instead of Playwright's download.
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 const context = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
 const page = await context.newPage();
 page.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
+
+/** A second page whose clock is fixed at `time` (for things that only show on some weekdays). Close it when done. */
+async function datedPage(time) {
+  const p = await context.newPage();
+  p.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
+  p.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
+  await p.clock.setFixedTime(time);
+  return p;
+}
 
 const sleep = (ms) => page.waitForTimeout(ms);
 async function check(name, fn) {
@@ -21,12 +31,12 @@ async function check(name, fn) {
 }
 function expect(cond, msg) { if (!cond) throw new Error(msg); }
 /** Puts sample data in the app (test mode) and opens a screen. */
-async function seed(data, hash = '#today') {
-  await page.goto(`${BASE}/`);
-  await page.evaluate(([k, d]) => { localStorage.clear(); localStorage.setItem(k, JSON.stringify(d)); }, [KEY, data]);
-  await page.goto(`${BASE}/?t=${Date.now()}${hash}`);
-  await page.waitForSelector('nav[aria-label="Sections"], .tabbar', { timeout: 15000 });
-  await sleep(600);
+async function seed(data, hash = '#today', p = page) {
+  await p.goto(`${BASE}/`);
+  await p.evaluate(([k, d]) => { localStorage.clear(); localStorage.setItem(k, JSON.stringify(d)); }, [KEY, data]);
+  await p.goto(`${BASE}/?t=${Date.now()}${hash}`);
+  await p.waitForSelector('nav[aria-label="Sections"], .tabbar', { timeout: 15000 });
+  await p.waitForTimeout(600);
 }
 /** Runs an app action the way a tap on a button with data-action would. */
 async function act(action, dataset = {}) {
@@ -172,6 +182,41 @@ await check('Plan shows a run on a day with no routine', async () => {
   await page.locator('[data-action="plan-tab"][data-t="schedule"]').click(); await sleep(400);
   const day0 = await page.locator('.plan-day').nth(dow === 0 ? 0 : 0).innerText();
   expect(/Run · 30 min/.test(day0), `Monday row: ${day0.replace(/\s+/g, ' ')}`);
+});
+
+// ---------------------------------------------------------------- weekly review (Monday to Wednesday)
+await check('Weekly review on Monday: plan done, PR, short muscles, sleep; hides when dismissed', async () => {
+  const mon = new Date(2026, 10, 30, 10, 0).getTime(); // Monday 30 Nov 2026, 10 am
+  const at = (daysBefore) => mon - daysBefore * DAY;
+  const w = (id, t, exercises) => ({ ...done(id, 0, exercises), at: t });
+  const push = { id: 'push', name: 'Push', createdAt: 1, exercises: [{ name: 'Incline dumbbell press', muscle: 'Chest', sets: 3, reps: 10 }, { name: 'Lateral raise', muscle: 'Shoulders', sets: 3, reps: 15 }] };
+  const data = {
+    routines: [push], settings: { plan: { days: ['push', null, null, 'push', null, null, null] } },
+    workouts: [
+      w('old', at(10), [ex('Bench press', 'Chest', [[60, 8], [60, 8]])]),
+      w('a', at(6), [ex('Incline dumbbell press', 'Chest', [[24, 10], [24, 10]]), ex('Bench press', 'Chest', [[65, 6]])]),
+      w('b', at(3), [ex('Incline dumbbell press', 'Chest', [[24, 10], [24, 10]]), ex('Lateral raise', 'Shoulders', [[8, 15], [8, 15]])]),
+    ],
+    checkins: [{ id: 'c1', day: '2026-11-25', at: at(5), sleep: 7 }, { id: 'c2', day: '2026-11-26', at: at(4), sleep: 8 }],
+  };
+  const p = await datedPage(mon);
+  try {
+    await seed(data, '#today', p);
+    const card = p.locator('.review-card');
+    expect(await card.count() === 1, 'review card shows on Monday');
+    const text = (await card.innerText()).replace(/\s+/g, ' ');
+    expect(/2\s*\/2 Workouts/.test(text) && /Plan done/.test(text), `sessions vs plan: ${text.slice(0, 120)}`);
+    expect(/New PR: Bench press 65 kg/.test(text), 'bench press PR listed');
+    expect(/Upper chest 5 of 6 sets: add incline work/.test(text), `under-trained line: ${text}`);
+    expect(/7h 30m/.test(text.replace(/\s/g, '')) || /7 ?h ?30 ?m/.test(text), 'average sleep 7 h 30 m');
+    await card.locator('[data-action="review-dismiss"]').click(); await p.waitForTimeout(500);
+    expect(await p.locator('.review-card').count() === 0, 'hidden after dismiss');
+    const seen = await p.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.reviewSeen, KEY);
+    expect(seen === '2026-11-23', `remembered for the week (${seen})`);
+    await p.clock.setFixedTime(mon + 3 * DAY); // Thursday: no review
+    await seed(data, '#today', p);
+    expect(await p.locator('.review-card').count() === 0, 'not shown on Thursday');
+  } finally { await p.close(); }
 });
 
 // ---------------------------------------------------------------- no app errors along the way

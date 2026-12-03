@@ -520,6 +520,8 @@ function todayView() {
         <button class="press" data-action="weight-add" style="--c:var(--goal)">${icon('scale', 16, 2.2)}Weigh in</button>
       </div>`}
 
+      ${weeklyReviewCard()}
+
       <section class="card">
         <div class="card-head"><div class="card-title">Training minutes</div><div class="card-sub">Last 7 days</div></div>
         ${columns(mins, days, 'var(--train)', (v) => `${v}`, 'min')}
@@ -539,6 +541,120 @@ function todayView() {
             ${meter(goalProgress(g), goalColor(g))}</div>`).join('')}
       </section>` : ''}
     </div>`;
+}
+
+/* ---------- Weekly review (Monday to Wednesday, about the week just finished) ---------- */
+
+// What to add when a muscle is short of its weekly sets.
+const REGION_TIPS = {
+  upperchest: 'add incline work', lowerchest: 'add flat presses or dips', frontdelt: 'add overhead presses', sidedelt: 'add lateral raises',
+  reardelt: 'add face pulls or rear-delt flyes', uppertraps: 'add shrugs', traps: 'add rows or face pulls', lats: 'add pull-downs or pull-ups',
+  midback: 'add rows', lowerback: 'add back extensions', biceps: 'add curls', triceps: 'add pushdowns or dips', forearms: 'add wrist curls or carries',
+  upperabs: 'add crunches', lowerabs: 'add leg raises', obliques: 'add side planks or twists', hipflexors: 'add knee raises',
+  glutes: 'add hip thrusts', quads: 'add squats or leg press', hamstrings: 'add leg curls or RDLs', adductors: 'add adductor work', calves: 'add calf raises',
+};
+/** Monday 00:00 of the week `back` weeks ago (0 = this week). */
+const weekStartBack = (back) => { const d = startOfWeek(); d.setDate(d.getDate() - 7 * back); return d; };
+/** Gym sessions you planned per week (routines on your weekly plan). */
+const plannedRoutines = () => planDays().map(routineById).filter(Boolean);
+const plannedPerWeek = () => plannedRoutines().length;
+const isGymDone = (w) => w.type === 'Gym' && (w.exercises ?? []).some((e) => workSets(e).some((x) => x.reps > 0));
+
+/** Heaviest kg per exercise in workouts finished before a moment. */
+function bestBefore(t) {
+  const best = {};
+  for (const w of doneWorkouts()) {
+    if (w.at >= t) continue;
+    for (const e of w.exercises ?? []) {
+      if (noLoad(e)) continue;
+      for (const s of workSets(e)) if (s.kg > 0) best[normName(e.name)] = Math.max(best[normName(e.name)] ?? 0, s.kg);
+    }
+  }
+  return best;
+}
+/** Average hours of sleep logged between two moments (check-ins, or WHOOP on days without one). */
+function avgSleep(from, to) {
+  const a = dayKey(from); const b = dayKey(to - 1);
+  const byDay = {};
+  for (const w of data().whoop ?? []) if (w.day >= a && w.day <= b && Number(w.sleepH) > 0) byDay[w.day] = Number(w.sleepH);
+  for (const c of data().checkins ?? []) if (c.day >= a && c.day <= b && Number(c.sleep) > 0) byDay[c.day] = Number(c.sleep);
+  const vals = Object.values(byDay);
+  return vals.length ? { h: sum(vals, (v) => v) / vals.length, nights: vals.length } : null;
+}
+
+/** Everything the weekly review needs about one week (back = 1 → last week). */
+function weekReview(back = 1) {
+  const start = weekStartBack(back); const end = weekStartBack(back - 1);
+  const prevStart = weekStartBack(back + 1);
+  const ws = doneWorkouts().filter((w) => w.at >= start.getTime() && w.at < end.getTime());
+  const gym = ws.filter(isGymDone);
+  const cur = trainingTotals(start.getTime(), end.getTime());
+  const prev = trainingTotals(prevStart.getTime(), start.getTime());
+  // New PRs: heavier than anything before that week.
+  const before = bestBefore(start.getTime());
+  const prs = new Map();
+  for (const w of ws) {
+    for (const e of w.exercises ?? []) {
+      if (noLoad(e)) continue;
+      const key = normName(e.name);
+      const top = Math.max(0, ...workSets(e).map((x) => x.kg || 0));
+      if (before[key] !== undefined && top > before[key] && top > (prs.get(key)?.kg ?? 0)) prs.set(key, { name: e.name, kg: top });
+    }
+  }
+  // Under-trained: muscles you plan to train (or trained in the 4 weeks before) that missed their weekly set target.
+  // Only muscles a plan exercise (or a recent set) trains directly, so helper muscles don't crowd the list.
+  const done = regionSets(start, end);
+  const planMain = new Set(plannedRoutines().flatMap((r) => r.exercises.flatMap((e) => musclesFor(e.name, e.muscle).p)));
+  const recentMain = new Set(setEvents().filter((ev) => ev.at >= weekStartBack(back + 4).getTime() && ev.at < start.getTime()).flatMap((ev) => ev.m.p));
+  const hasPlan = planMain.size > 0;
+  const ranges = regionRanges();
+  const short = MAP_REGIONS
+    .filter((r) => REGION_TIPS[r.id] && (hasPlan ? planMain : recentMain).has(r.id))
+    .map((r) => ({ id: r.id, name: r.name, done: done[r.id], target: ranges[r.id]?.[0] ?? 0 }))
+    .filter((x) => x.target > 0 && x.done < x.target)
+    .sort((a, b) => a.done / a.target - b.done / b.target)
+    .slice(0, 3);
+  return {
+    start, end, key: dayKey(start), gym: gym.length, other: ws.length - gym.length, planned: plannedPerWeek(),
+    cur, prev, prs: [...prs.values()].sort((a, b) => b.kg - a.kg), short, checked: hasPlan || recentMain.size > 0,
+    sleep: avgSleep(start.getTime(), end.getTime()),
+  };
+}
+
+/** Up/down badge comparing two numbers (e.g. this week's sets vs the week before). */
+function deltaBadge(a, b) {
+  if (!b && !a) return '<span class="delta flat">–</span>';
+  if (!b) return `<span class="delta up">${icon('up', 11, 2.6)}New</span>`;
+  const pct = Math.round(((a - b) / b) * 100);
+  return pct === 0 ? '<span class="delta flat">Same</span>'
+    : `<span class="delta ${pct > 0 ? 'up' : 'down'}">${icon(pct > 0 ? 'up' : 'down', 11, 2.6)}${Math.abs(pct)}%</span>`;
+}
+
+/** Shown Monday to Wednesday until dismissed: how last week went and what to fix this week. */
+function weeklyReviewCard() {
+  if (dayIndex() > 2) return '';
+  const r = weekReview(1);
+  if (settings().reviewSeen === r.key) return '';
+  if (!r.cur.sessions && !r.planned) return '';
+  const tile = (label, value, foot) => `<div class="rv-tile"><div class="rv-val num">${value}</div><div class="rv-lbl">${esc(label)}</div>${foot ? `<div class="rv-foot">${foot}</div>` : ''}</div>`;
+  const hit = r.planned && r.gym >= r.planned;
+  return `<section class="card review-card">
+    <div class="card-head"><div class="row-main"><div class="eyebrow" style="color:var(--goal)">${icon('calendar', 13, 2.2)} Weekly review</div>
+      <div class="card-title">Week of ${esc(fmtDate(r.start))}</div></div>
+      ${viewing ? '' : `<button type="button" class="x-btn press" data-action="review-dismiss" data-k="${esc(r.key)}" aria-label="Hide this week's review">${icon('x', 18)}</button>`}</div>
+    <div class="rv-grid">
+      ${tile('Workouts', `${r.gym}${r.planned ? `<small>/${r.planned}</small>` : ''}`, r.planned ? `<span class="delta ${hit ? 'up' : 'flat'}">${hit ? `${icon('check', 11, 2.8)}Plan done` : `${r.planned - r.gym > 0 ? `${r.planned - r.gym} missed` : ''}`}</span>` : r.other ? `<span class="faint">+${r.other} other</span>` : '')}
+      ${tile('Sets', String(r.cur.sets), deltaBadge(r.cur.sets, r.prev.sets))}
+      ${tile('Volume kg', shortKg(r.cur.volume), deltaBadge(r.cur.volume, r.prev.volume))}
+      ${r.sleep ? tile('Avg sleep', esc(fmtSleep(r.sleep.h)).replace(' h', '<small>h</small>').replace(' m', '<small>m</small>'), `<span class="faint">${plural(r.sleep.nights, 'night')}</span>`)
+        : tile('New PRs', String(r.prs.length), '')}
+    </div>
+    ${r.prs.length ? `<div class="rv-line">${icon('trophy', 15, 2.2)}<span><b>${r.prs.length === 1 ? 'New PR' : `${r.prs.length} new PRs`}:</b> ${r.prs.slice(0, 3).map((p) => `${esc(p.name)} ${fmtKg(p.kg)} kg`).join(' · ')}${r.prs.length > 3 ? ` +${r.prs.length - 3} more` : ''}</span></div>` : ''}
+    ${r.short.length ? `<div class="rv-sub">Short of weekly sets</div>${r.short.map((x) => `<div class="rv-short">
+        <span class="rv-dot"></span><span><b>${esc(x.name)}</b> ${fmtSets(x.done)} of ${x.target} sets: ${esc(REGION_TIPS[x.id])}</span></div>`).join('')}`
+      : r.checked && r.cur.sets ? `<div class="rv-line good">${icon('check', 15, 2.6)}<span>Every muscle you train hit its weekly set target.</span></div>` : ''}
+    ${r.cur.sets === 0 && r.planned ? `<p class="muted small" style="margin-top:10px">No workouts last week. A fresh start this week: even one session counts.</p>` : ''}
+  </section>`;
 }
 
 /* ---------- Workout clock with pause ---------- */
@@ -4770,6 +4886,7 @@ const ACTIONS = {
   'lib-add-live': (el) => { closeSheet(); addExerciseToSession(el.dataset.name, el.dataset.muscle); go('session'); },
   // Plan
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
+  'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
   'plan-day': (el) => planDaySheet(Number(el.dataset.i)),
   'routine-new': (el) => routineEditor(null, el.dataset.day !== undefined ? Number(el.dataset.day) : null),
   'routine-open': (el) => routineEditor(el.dataset.id),

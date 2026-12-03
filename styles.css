@@ -1654,3 +1654,23 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .whoop-actions .btn { width: auto; flex: 1; }
 .text-btn.danger { color: var(--critical); }
 .m-chip.whoop { color: var(--warning); }
+
+/* ---------- Weekly review (Today, Monday to Wednesday) ---------- */
+.review-card .card-head { align-items: flex-start; margin-bottom: 12px; }
+.review-card .eyebrow { display: inline-flex; align-items: center; gap: 5px; }
+.review-card .x-btn { margin: -6px -8px 0 0; }
+.rv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.rv-tile { min-width: 0; padding: 10px 6px 9px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); text-align: center; }
+.rv-val { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
+.rv-val small { font-size: 12px; font-weight: 600; color: var(--text-3); margin-left: 1px; }
+.rv-lbl { font-size: 11px; color: var(--text-2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-foot { margin-top: 6px; font-size: 11px; min-height: 18px; display: flex; justify-content: center; }
+.rv-foot .delta { font-size: 11px; padding: 1px 6px; white-space: nowrap; }
+.rv-line { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--text-2); line-height: 1.35; }
+.rv-line svg { flex: none; color: var(--warning); margin-top: 1px; }
+.rv-line b { color: var(--text); font-weight: 600; }
+.rv-line.good svg { color: var(--good); }
+.rv-sub { margin: 14px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); }
+.rv-short { display: flex; align-items: flex-start; gap: 9px; padding: 6px 0; font-size: 13px; color: var(--text-2); line-height: 1.35; }
+.rv-short b { color: var(--text); font-weight: 600; }
+.rv-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--warning); }
