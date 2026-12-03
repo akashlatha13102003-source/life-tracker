@@ -2001,7 +2001,11 @@ const routineIdOf = (w) => w.routineId ?? routineForWorkout(w)?.id ?? null;
 function rotationNext() {
   const order = rotationOrder();
   if (!order.length) return null;
-  const last = doneWorkouts().filter(isGymDone).sort((a, b) => b.at - a.at).map(routineIdOf).find((id) => order.includes(id));
+  let last = null;
+  for (const w of doneWorkouts().filter(isGymDone).sort((a, b) => b.at - a.at).slice(0, 60)) {
+    const id = routineIdOf(w);
+    if (order.includes(id)) { last = id; break; }
+  }
   return routineById(last ? order[(order.indexOf(last) + 1) % order.length] : order[0]);
 }
 /** Gym sessions per week in rotation mode (for "done of planned" and weekly targets). */
