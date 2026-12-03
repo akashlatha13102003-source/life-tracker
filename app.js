@@ -188,13 +188,21 @@ const activeSession = () => data().workouts.filter(isActive).sort((a, b) => b.at
 const exSets = (e) => (Array.isArray(e.sets) ? e.sets
   : Array.from({ length: Math.max(1, Number(e.sets) || 1) }, () => ({ kg: Number(e.kg) || 0, reps: Number(e.reps) || 0 })));
 const isCardio = (e) => e.muscle === 'Cardio';
-const exVolume = (e) => (isCardio(e) ? 0 : sum(exSets(e), (s) => (s.kg || 0) * (s.reps || 0)));
+// Holds (plank, wall sit, dead hang, carries…) log seconds instead of reps. A workout can switch it per exercise.
+const TIMED_RE = /\b(planks?|wall sits?|dead hangs?|holds?|carry|carries|farmer'?s?|l-sits?|hollow|isometric)\b/i;
+const isTimed = (e) => !isCardio(e) && (typeof e?.timed === 'boolean' ? e.timed : TIMED_RE.test(e?.name ?? ''));
+/** Sets that count: warm-ups are left out of PRs, volume and fatigue. */
+const workSets = (e) => exSets(e).filter((x) => !x.warm);
+/** Exercises with no kg × reps strength to measure (cardio minutes, timed holds). */
+const noLoad = (e) => isCardio(e) || isTimed(e);
+const fmtSecs = (n) => (n >= 60 ? `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, '0')} min` : `${Math.round(n)} s`);
+const exVolume = (e) => (noLoad(e) ? 0 : sum(workSets(e), (s) => (s.kg || 0) * (s.reps || 0)));
 const workoutSets = (w) => sum(w.exercises ?? [], (e) => exSets(e).length);
 const workoutVolume = (w) => sum(w.exercises ?? [], exVolume);
 const normName = (n) => clean(n).toLowerCase();
 const titleCase = (n) => clean(n).toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
 const fmtKg = (v) => `${Math.round(v * 10) / 10}`;
-const setText = (e, s) => (isCardio(e) ? `${s.reps} min` : s.kg > 0 ? `${fmtKg(s.kg)} kg × ${s.reps}` : `${s.reps} reps`);
+const setText = (e, s) => (isCardio(e) ? `${s.reps} min` : isTimed(e) ? `${s.kg > 0 ? `${fmtKg(s.kg)} kg · ` : ''}${fmtSecs(s.reps)}` : s.kg > 0 ? `${fmtKg(s.kg)} kg × ${s.reps}` : `${s.reps} reps`);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** "4 × 8 @ 60 kg, 1 × 6 @ 65 kg": groups back-to-back identical sets. */
 function summariseSets(e, sets) {
@@ -203,7 +211,7 @@ function summariseSets(e, sets) {
     const g = groups[groups.length - 1];
     if (g && g.kg === s.kg && g.reps === s.reps) g.n += 1; else groups.push({ kg: s.kg, reps: s.reps, n: 1 });
   }
-  return groups.slice(0, 3).map((g) => (isCardio(e) ? `${g.reps} min`
+  return groups.slice(0, 3).map((g) => (isCardio(e) ? `${g.reps} min` : isTimed(e) ? `${g.n} × ${fmtSecs(g.reps)}`
     : g.kg > 0 ? `${g.n} × ${g.reps} @ ${fmtKg(g.kg)} kg` : `${g.n} × ${g.reps}`)).join(', ');
 }
 const fmtClock = (ms) => {
@@ -217,8 +225,8 @@ function bestLifts(excludeId) {
   for (const w of doneWorkouts()) {
     if (w.id === excludeId) continue;
     for (const e of w.exercises ?? []) {
-      if (isCardio(e)) continue;
-      for (const s of exSets(e)) {
+      if (noLoad(e)) continue;
+      for (const s of workSets(e)) {
         if (s.kg > 0) best[normName(e.name)] = Math.max(best[normName(e.name)] ?? 0, s.kg);
       }
     }
@@ -805,8 +813,8 @@ function bestSets(name, excludeId, n = 3) {
   for (const w of doneWorkouts()) {
     if (w.id === excludeId) continue;
     for (const e of w.exercises ?? []) {
-      if (normName(e.name) !== key || isCardio(e)) continue;
-      for (const s of exSets(e)) {
+      if (normName(e.name) !== key || noLoad(e)) continue;
+      for (const s of workSets(e)) {
         if (!(s.reps > 0)) continue;
         const kg = s.kg || 0;
         const cur = byKg.get(kg);
@@ -822,9 +830,9 @@ function allRecords() {
   const rec = new Map();
   for (const w of doneWorkouts()) {
     for (const e of w.exercises ?? []) {
-      if (isCardio(e)) continue;
+      if (noLoad(e)) continue;
       const key = normName(e.name);
-      for (const s of exSets(e)) {
+      for (const s of workSets(e)) {
         if (!(s.kg > 0 && s.reps > 0)) continue;
         const x = rec.get(key) ?? { key, name: e.name, kg: 0, reps: 0, at: 0, e1: 0, sessions: new Set() };
         x.sessions.add(w.id);
@@ -957,8 +965,8 @@ function allBestsSheet() {
 function exerciseHistory(key) {
   return doneWorkouts().sort((a, b) => a.at - b.at).flatMap((w) => {
     const e = (w.exercises ?? []).find((x) => normName(x.name) === key);
-    if (!e || isCardio(e)) return [];
-    const sets = exSets(e).filter((s) => s.kg > 0 || s.reps > 0);
+    if (!e || noLoad(e)) return [];
+    const sets = workSets(e).filter((s) => s.kg > 0 || s.reps > 0);
     if (!sets.length) return [];
     const top = sets.reduce((b, s) => (s.kg > b.kg || (s.kg === b.kg && s.reps > b.reps) ? s : b));
     return [{ at: w.at, kg: top.kg, reps: top.reps, ex: e, sets, volume: exVolume(e) }];
@@ -1918,7 +1926,8 @@ function pickExercise(p, name, muscle) {
   if (draft.exercises.some((e) => normName(e.name) === normName(name))) return;
   const m = MUSCLES.includes(muscle) ? muscle : guessMuscle(name) ?? pickerState[p].muscle;
   if (p === 'rt') {
-    draft.exercises.push({ name, muscle: m, sets: 3, reps: m === 'Cardio' ? 20 : 10, repsList: Array(3).fill(m === 'Cardio' ? 20 : 10) });
+    const base = m === 'Cardio' ? 20 : TIMED_RE.test(name) ? 30 : 10;
+    draft.exercises.push({ name, muscle: m, sets: 3, reps: base, repsList: Array(3).fill(base) });
   } else {
     const last = lastPerformance(name, draft.id);
     draft.exercises.push({ name, muscle: m, sets: last ? last.sets.map((s) => ({ kg: s.kg || 0, reps: s.reps || 0 })) : [{ kg: 0, reps: 10 }] });
@@ -2036,7 +2045,8 @@ function repsPerSet(e) {
 /** "10" when every set is the same, "15·12·10·8" when they differ. */
 const repsText = (e) => {
   const list = repsPerSet(e).map((r) => Math.round(num(r)) || 0);
-  return list.every((r) => r === list[0]) ? String(list[0]) : list.join('·');
+  const txt = list.every((r) => r === list[0]) ? String(list[0]) : list.join('·');
+  return e.name && isTimed(e) ? `${txt} s` : txt;
 };
 
 let routineDraft = null;
@@ -2074,7 +2084,7 @@ function routineBody() {
 
 /** One small box per set: Set 1 [15]  Set 2 [12] ... */
 function repBoxes(e, i) {
-  const unit = e.muscle === 'Cardio' ? 'min' : 'reps';
+  const unit = e.muscle === 'Cardio' ? 'min' : isTimed(e) ? 'sec' : 'reps';
   return `<span class="rt-reps-lbl">${unit}</span>${repsPerSet(e).map((r, j) => `<label class="rt-rep"><small>${j + 1}</small>
     <input class="num" data-rt-rep="${i}:${j}" inputmode="numeric" value="${esc(r)}" aria-label="Set ${j + 1} ${unit} for ${esc(e.name)}"></label>`).join('')}`;
 }
@@ -2147,7 +2157,7 @@ function startRoutine(id) {
   write(store.add('workouts', {
     at: Date.now(), type: 'Gym', status: 'active', routine: r.name, routineId: r.id,
     muscles: routineMuscles(r),
-    exercises: r.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: [], target: { sets: e.sets, reps: e.reps, ...(e.repsList ? { repsList: e.repsList } : {}) } })),
+    exercises: r.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: [], target: { sets: e.sets, reps: e.reps, ...(e.repsList ? { repsList: e.repsList } : {}) }, ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}) })),
     minutes: 0, intensity: 'Medium', calories: 0, steps: 0, notes: '',
   }), `${r.name} started`);
   route = 'session';
@@ -2281,7 +2291,8 @@ function setEvents() {
       if (isCardio(e)) continue;
       const m = musclesFor(e.name, muscleOf(e));
       if (!m.p.length && !m.s.length) continue;
-      for (const s of exSets(e)) if ((s.reps || 0) > 0) out.push({ at: s.at ?? w.at, kg: s.kg || 0, reps: s.reps || 0, m, name: e.name, live: isActive(w) });
+      const timed = isTimed(e);
+      for (const s of workSets(e)) if ((s.reps || 0) > 0) out.push({ at: s.at ?? w.at, kg: timed ? 0 : s.kg || 0, reps: timed ? 10 : s.reps || 0, m, name: e.name, live: isActive(w) });
     }
   }
   return out;
@@ -3289,23 +3300,27 @@ function sessionView() {
 
   const cards = exercises.map((e, i) => {
     const sets = exSets(e);
+    const work = workSets(e);
     const cardio = isCardio(e);
+    const timed = isTimed(e);
     const last = lastPerformance(e.name, s.id);
     const lastSet = sets[sets.length - 1] ?? last?.sets?.[0];
     const draft = drafts[`${s.id}:${i}`] ?? {};
     const kgVal = draft.kg ?? (lastSet ? fmtKg(lastSet.kg || 0) : '');
-    const planReps = e.target?.repsList?.[sets.length];
-    const repsVal = draft.reps ?? (planReps != null ? String(planReps) : lastSet ? String(lastSet.reps || '') : String(e.target?.reps ?? 10));
+    const planReps = e.target?.repsList?.[work.length];
+    const repsVal = draft.reps ?? (planReps != null ? String(planReps) : lastSet ? String(lastSet.reps || '') : String(e.target?.reps ?? (timed ? 30 : 10)));
     const goalSets = e.target?.sets;
-    const topKg = Math.max(0, ...sets.map((x) => x.kg || 0));
-    const isPr = !cardio && topKg > 0 && topKg > (prev[normName(e.name)] ?? 0) && prev[normName(e.name)] !== undefined;
-    const top3 = cardio ? [] : bestSets(e.name, s.id, 3);
+    const topKg = Math.max(0, ...work.map((x) => x.kg || 0));
+    const isPr = !noLoad(e) && topKg > 0 && topKg > (prev[normName(e.name)] ?? 0) && prev[normName(e.name)] !== undefined;
+    const top3 = noLoad(e) ? [] : bestSets(e.name, s.id, 3);
+    const run = timerRun && timerRun.sid === s.id && timerRun.i === i;
+    let workNo = 0;
     // "Last time" (to match or beat today) next to "Best ever" (all-time records). Tap a row to use it.
     const short = (kg, reps) => (kg ? `${fmtKg(kg)}<i>×</i>${reps}` : `${reps}<i> reps</i>`);
     const useAttrs = (kg, reps) => `data-action="use-set" data-i="${i}" data-kg="${kg || 0}" data-reps="${reps}"`;
-    const lastSets = !cardio && last ? last.sets.filter((x) => x.reps > 0) : [];
+    const lastSets = !noLoad(e) && last ? last.sets.filter((x) => x.reps > 0 && !x.warm) : [];
     // Two slim lines: last session's sets, and your best 3 ever. Tap a chip to fill in kg and reps.
-    const histBlock = cardio || (!lastSets.length && !top3.length) ? '' : `<div class="hist-mini">
+    const histBlock = noLoad(e) || (!lastSets.length && !top3.length) ? '' : `<div class="hist-mini">
         ${lastSets.length ? `<div class="hm-line"><span class="hm-lbl">Last<small>${esc(fmtDate(last.at))}</small></span>
           <div class="hm-chips">${lastSets.slice(0, 5).map((x) => `<button type="button" class="hm-chip num press" ${useAttrs(x.kg, x.reps)} aria-label="Use ${x.kg ? `${fmtKg(x.kg)} kg × ` : ''}${x.reps}">${short(x.kg, x.reps)}</button>`).join('')}</div></div>` : ''}
         ${top3.length ? `<div class="hm-line best"><span class="hm-lbl">${icon('trophy', 11, 2.4)}Best</span>
@@ -3316,17 +3331,22 @@ function sessionView() {
       <div class="ex-head">
         <div class="row-main">
           <div class="row-title">${esc(e.name)}</div>
-          <div class="row-sub">${esc(e.muscle ?? '')}${goalSets ? ` · Plan: ${goalSets} × ${esc(repsText(e.target))}` : ''}${cardio && last ? ` · Last: ${esc(summariseSets(last.ex, last.sets))}` : ''}</div>
+          <div class="row-sub">${esc(e.muscle ?? '')}${goalSets ? ` · Plan: ${goalSets} × ${esc(repsText(e.target))}${timed ? ' s' : ''}` : ''}${(cardio || timed) && last ? ` · Last: ${esc(summariseSets(last.ex, last.sets))}` : ''}</div>
         </div>
         ${isPr ? `<span class="pr-badge">${icon('trophy', 13, 2.2)}New PR</span>` : ''}
+        ${cardio ? '' : `<button class="x-btn press timed-toggle" data-action="session-timed" data-i="${i}" aria-pressed="${timed}" aria-label="${timed ? 'Log reps instead of time' : 'Log time instead of reps'} for ${esc(e.name)}" title="${timed ? 'Timed (seconds)' : 'Reps'}">${icon('clock', 18)}</button>`}
         <button class="x-btn press" data-action="how-to" data-name="${esc(e.name)}" data-muscle="${esc(e.muscle ?? '')}" aria-label="How to do ${esc(e.name)}">${icon('info', 18)}</button>
         <button class="x-btn press" data-action="session-remove-ex" data-i="${i}" aria-label="Remove ${esc(e.name)}">${icon('x', 18)}</button>
       </div>
       ${histBlock}
-      ${sets.length ? `<div class="set-list">${sets.map((x, j) => `
-        <div class="set-row"><span class="set-no num">${j + 1}</span><span class="set-val num">${esc(setText(e, x))}</span>
-          <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${j + 1}">${icon('x', 16)}</button></div>`).join('')}
-      </div>` : ''}
+      ${sets.length ? `<div class="set-list">${sets.map((x, j) => {
+        const no = x.warm ? 'W' : String(++workNo);
+        return `<div class="set-row ${x.warm ? 'is-warm' : ''}">${cardio ? `<span class="set-no num">${no}</span>`
+          : `<button type="button" class="set-no num press" data-action="session-warm" data-i="${i}" data-j="${j}" aria-pressed="${Boolean(x.warm)}" aria-label="${x.warm ? 'Warm-up set: tap to count it as a working set' : `Set ${no}: tap to mark as warm-up`}">${no}</button>`}
+          <span class="set-val num">${esc(setText(e, x))}${x.warm ? ' <small>warm-up</small>' : ''}</span>
+          <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>`;
+      }).join('')}
+      </div>${!cardio && sets.length === 1 && !sets[0].warm ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
       <div class="log-row ${cardio ? 'cardio' : ''}">
         ${cardio ? '' : `<div class="num-field">
           <span>kg</span>
@@ -3336,14 +3356,16 @@ function sessionView() {
             <button type="button" class="press" data-action="session-step" data-i="${i}" data-f="kg" data-d="2.5" aria-label="More weight">${icon('plus', 16, 2.4)}</button>
           </div></div>`}
         <div class="num-field">
-          <span>${cardio ? 'minutes' : 'reps'}</span>
+          <span>${cardio ? 'minutes' : timed ? 'seconds' : 'reps'}</span>
           <div class="num-ctrl">
-            <button type="button" class="press" data-action="session-step" data-i="${i}" data-f="reps" data-d="-1" aria-label="Fewer">${icon('minus', 16, 2.4)}</button>
-            <input class="num" data-draft="${s.id}:${i}" data-f="reps" inputmode="numeric" value="${esc(repsVal)}" placeholder="0" aria-label="${cardio ? 'Minutes' : 'Reps'} for ${esc(e.name)}">
-            <button type="button" class="press" data-action="session-step" data-i="${i}" data-f="reps" data-d="1" aria-label="More">${icon('plus', 16, 2.4)}</button>
+            <button type="button" class="press" data-action="session-step" data-i="${i}" data-f="reps" data-d="${timed ? -5 : -1}" aria-label="Fewer">${icon('minus', 16, 2.4)}</button>
+            <input class="num" data-draft="${s.id}:${i}" data-f="reps" inputmode="numeric" value="${esc(repsVal)}" placeholder="0" aria-label="${cardio ? 'Minutes' : timed ? 'Seconds' : 'Reps'} for ${esc(e.name)}">
+            <button type="button" class="press" data-action="session-step" data-i="${i}" data-f="reps" data-d="${timed ? 5 : 1}" aria-label="More">${icon('plus', 16, 2.4)}</button>
           </div></div>
       </div>
-      <button class="btn tint press log-btn" style="--c:var(--train)" data-action="session-log" data-i="${i}">${icon('check', 18, 2.6)}Log set ${sets.length + 1}${goalSets ? ` of ${goalSets}` : ''}</button>
+      ${!noLoad(e) && isBarbell(e) ? `<p class="plate-line" data-plates="${i}">${esc(plateText(num(kgVal)))}</p>` : ''}
+      ${timed ? `<button type="button" class="btn ghost press stopwatch ${run ? 'running' : ''}" data-action="session-timer" data-i="${i}">${icon(run ? 'pause' : 'play', 18, 2.2)}<span class="num" data-timer-label>${run ? `${fmtClock(Date.now() - timerRun.start)} · Stop` : 'Start timer'}</span></button>` : ''}
+      <button class="btn tint press log-btn" style="--c:var(--train)" data-action="session-log" data-i="${i}">${icon('check', 18, 2.6)}Log set ${work.length + 1}${goalSets ? ` of ${goalSets}` : ''}</button>
     </section>`;
   }).join('');
 
@@ -3791,16 +3813,85 @@ function logSet(i) {
   if (!s) return;
   const e = s.exercises?.[i];
   if (!e) return;
-  if (!(reps > 0)) { toast(isCardio(e) ? 'Enter the minutes' : 'Enter how many reps', true); return; }
+  if (!(reps > 0)) { toast(isCardio(e) ? 'Enter the minutes' : isTimed(e) ? 'Enter the seconds, or use the timer' : 'Enter how many reps', true); return; }
   if (kg < 0 || kg > 1000) { toast('Check the weight', true); return; }
   if (isPaused(s)) resumeSession(true); // logging a set means you're training again
   const exercises = s.exercises.map((x, k) => (k === i
     ? { ...x, sets: [...exSets(x), { kg: isCardio(x) ? 0 : Math.round(kg * 100) / 100, reps, at: Date.now() }] } : x));
   delete drafts[`${s.id}:${i}`];
   const prevBest = bestLifts(s.id)[normName(e.name)];
-  const pr = !isCardio(e) && prevBest !== undefined && kg > prevBest;
-  write(store.update('workouts', s.id, { exercises }), pr ? `New PR: ${fmtKg(kg)} kg 🏆` : `Set ${exSets(e).length + 1} logged`);
+  const pr = !noLoad(e) && prevBest !== undefined && kg > prevBest;
+  write(store.update('workouts', s.id, { exercises }), pr ? `New PR: ${fmtKg(kg)} kg 🏆` : `Set ${workSets(e).length + 1} logged`);
   if (navigator.vibrate) navigator.vibrate(12);
+}
+
+/** Tap a set number: marks it as a warm-up (or back to a working set). */
+function toggleWarm(i, j) {
+  const s = activeSession();
+  const e = s?.exercises?.[i];
+  const set = e && exSets(e)[j];
+  if (!set) return;
+  const exercises = s.exercises.map((x, k) => (k === i ? { ...x, sets: exSets(x).map((y, n) => (n === j ? { ...y, warm: !y.warm } : y)) } : x));
+  write(store.update('workouts', s.id, { exercises }), set.warm ? 'Counted as a working set' : 'Marked as warm-up · not counted in PRs');
+}
+
+/** Switch an exercise between reps and time (seconds). Only before working sets are logged, so nothing is misread. */
+function toggleTimed(i) {
+  const s = activeSession();
+  const e = s?.exercises?.[i];
+  if (!e) return;
+  if (workSets(e).length) { toast('Remove the logged sets first, then switch', true); return; }
+  const next = !isTimed(e);
+  const exercises = s.exercises.map((x, k) => (k === i ? { ...x, timed: next } : x));
+  delete drafts[`${s.id}:${i}`];
+  write(store.update('workouts', s.id, { exercises }), next ? `${e.name}: logging seconds` : `${e.name}: logging reps`);
+}
+
+// Stopwatch for holds. Stop fills in the seconds; then tap Log.
+let timerRun = null; // { sid, i, start }
+let timerTick = null;
+function toggleTimer(i) {
+  const s = activeSession();
+  if (!s) return;
+  if (timerRun && timerRun.sid === s.id && timerRun.i === i) {
+    const secs = Math.max(1, Math.round((Date.now() - timerRun.start) / 1000));
+    timerRun = null;
+    clearInterval(timerTick);
+    drafts[`${s.id}:${i}`] = { ...(drafts[`${s.id}:${i}`] ?? {}), reps: String(secs) };
+    if (navigator.vibrate) navigator.vibrate([20, 60, 20]);
+    render();
+    toast(`${fmtSecs(secs)} · tap Log set to save it`);
+    return;
+  }
+  clearInterval(timerTick);
+  timerRun = { sid: s.id, i, start: Date.now() };
+  if (isPaused(s)) resumeSession(true);
+  timerTick = setInterval(() => {
+    const label = document.querySelector(`[data-action="session-timer"][data-i="${timerRun?.i}"] [data-timer-label]`);
+    if (!timerRun) { clearInterval(timerTick); return; }
+    if (label) label.textContent = `${fmtClock(Date.now() - timerRun.start)} · Stop`;
+  }, 250);
+  render();
+}
+
+/** Barbell exercises get plate math: what to load on each side of a 20 kg bar. */
+const BAR_KG = 20;
+const PLATES = [25, 20, 15, 10, 5, 2.5, 1.25];
+const isBarbell = (e) => equipmentOf(e.name) === 'Barbell' || /\bbarbell\b/i.test(e.name);
+function plateText(kg) {
+  if (!(kg > 0)) return '';
+  if (kg < BAR_KG) return `Less than the ${BAR_KG} kg bar`;
+  if (Math.abs(kg - BAR_KG) < 0.01) return `Empty ${BAR_KG} kg bar`;
+  let left = (kg - BAR_KG) / 2;
+  const used = [];
+  for (const p of PLATES) while (left >= p - 0.001) { used.push(p); left -= p; }
+  const exact = left < 0.01;
+  return `${exact ? '' : '≈ '}Per side: ${used.map((p) => String(p)).join(' + ')} · bar ${BAR_KG} kg${exact ? '' : ` (${fmtKg(kg - left * 2)} kg)`}`;
+}
+function updatePlates(i) {
+  const card = document.querySelector(`.ex-card[data-ex="${i}"]`);
+  const line = card?.querySelector('[data-plates]');
+  if (line) line.textContent = plateText(num(card.querySelector('input[data-f=kg]')?.value));
 }
 
 function stepField(i, field, delta) {
@@ -3811,6 +3902,7 @@ function stepField(i, field, delta) {
   input.value = field === 'kg' ? fmtKg(next) : String(Math.round(next));
   const key = `${s.id}:${i}`;
   drafts[key] = { ...(drafts[key] ?? {}), [field]: input.value };
+  if (field === 'kg') updatePlates(i);
 }
 
 function finishSession() {
@@ -3820,8 +3912,8 @@ function finishSession() {
   if (!exercises.length) { toast('Log at least one set first', true); return; }
   const minutes = Math.max(1, Math.round(sessionElapsed(s) / 60000)); // paused time doesn't count
   const prevBest = bestLifts(s.id);
-  const prs = exercises.filter((e) => !isCardio(e) && prevBest[normName(e.name)] !== undefined
-    && Math.max(...exSets(e).map((x) => x.kg || 0)) > prevBest[normName(e.name)]);
+  const prs = exercises.filter((e) => !noLoad(e) && workSets(e).length && prevBest[normName(e.name)] !== undefined
+    && Math.max(...workSets(e).map((x) => x.kg || 0)) > prevBest[normName(e.name)]);
   const totalSets = sum(exercises, (e) => exSets(e).length);
   const finished = { ...s, exercises, minutes };
   write(store.update('workouts', s.id, {
@@ -3842,10 +3934,10 @@ function finishSession() {
       <div class="stat"><div class="stat-value num">${shortKg(workoutVolume(finished))}</div><div class="stat-label">Volume (kg)</div></div>
     </div>
     ${prs.length ? `<span class="label">New personal bests</span><section class="card">${prs.map((e) => `
-      <div class="kv"><span>${icon('trophy', 16)}${esc(e.name)}</span><span class="num">${fmtKg(Math.max(...exSets(e).map((x) => x.kg || 0)))} kg</span></div>`).join('')}</section>` : ''}
+      <div class="kv"><span>${icon('trophy', 16)}${esc(e.name)}</span><span class="num">${fmtKg(Math.max(...workSets(e).map((x) => x.kg || 0)))} kg</span></div>`).join('')}</section>` : ''}
     <span class="label">Exercises</span>
     <section class="card">${exercises.map((e) => `
-      <div class="kv"><span>${esc(e.name)}</span><span class="num">${plural(exSets(e).length, "set")}${isCardio(e) ? '' : ` · ${shortKg(exVolume(e))} kg`}</span></div>`).join('')}</section>
+      <div class="kv"><span>${esc(e.name)}</span><span class="num">${plural(exSets(e).length, "set")}${noLoad(e) ? '' : ` · ${shortKg(exVolume(e))} kg`}</span></div>`).join('')}</section>
   `);
 }
 
@@ -4225,6 +4317,9 @@ const ACTIONS = {
   'session-pick': (el) => { closeSheet(); addExerciseToSession(el.dataset.name, el.dataset.muscle); },
   'session-log': (el) => logSet(Number(el.dataset.i)),
   'session-step': (el) => stepField(Number(el.dataset.i), el.dataset.f, Number(el.dataset.d)),
+  'session-warm': (el) => toggleWarm(Number(el.dataset.i), Number(el.dataset.j)),
+  'session-timed': (el) => toggleTimed(Number(el.dataset.i)),
+  'session-timer': (el) => toggleTimer(Number(el.dataset.i)),
   'session-del-set': (el) => {
     const s = activeSession();
     if (!s) return;
@@ -4536,6 +4631,7 @@ document.addEventListener('input', (e) => {
   const key = e.target.dataset?.draft;
   if (!key) return;
   drafts[key] = { ...(drafts[key] ?? {}), [e.target.dataset.f]: e.target.value };
+  if (e.target.dataset.f === 'kg') { const c = e.target.closest('.ex-card'); if (c) updatePlates(Number(c.dataset.ex)); }
 });
 
 /* ================= Sign in ================= */
