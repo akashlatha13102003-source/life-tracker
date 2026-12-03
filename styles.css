@@ -1734,3 +1734,15 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
   color: var(--text-2); background: color-mix(in srgb, var(--critical) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--critical) 30%, transparent); }
 .idle-note svg { flex: none; color: #ff7b7b; margin-top: 1px; }
 .idle-note b { color: var(--text); font-weight: 600; }
+
+/* ---------- Coach notes ---------- */
+.note-card { border-color: color-mix(in srgb, var(--train) 40%, var(--line)); background: linear-gradient(180deg, color-mix(in srgb, var(--train) 10%, transparent), transparent 70%), var(--surface); }
+.note-head { display: flex; align-items: center; gap: 10px; }
+.note-ic { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; color: var(--train); background: color-mix(in srgb, var(--train) 16%, transparent); }
+.note-from { font-size: 14px; font-weight: 600; }
+.note-text { margin: 12px 0 0; font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-ok { margin-top: 14px; }
+.note-sent { padding: 10px 0; border-top: 1px solid var(--line); }
+.note-sent:first-of-type { border-top: 0; padding-top: 0; }
+.note-sent p { margin: 0 0 4px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-sent .note-seen { color: var(--good); display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }

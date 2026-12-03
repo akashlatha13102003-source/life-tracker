@@ -349,6 +349,35 @@ await check('Members console: inactive members flagged and on top', async () => 
   expect(/1 member hasn’t trained in 5\+ days/.test(await page.locator('#sheet-root .idle-note').innerText()), 'summary line');
 });
 
+// ---------------------------------------------------------------- coach notes
+await check('Coach notes: admin sends, refusal is handled, member taps Got it', async () => {
+  await openMembers();
+  await act('member-view', { uid: 'm2' }); await sleep(800);
+  expect(!/secret|999/.test(await page.locator('main').innerText()), 'member Money stays hidden');
+  await page.locator('[data-action="note-write"]').click(); await sleep(400);
+  await page.locator('#sheet-root textarea[name=text]').fill('Great bench this week! Add 2.5 kg next time.');
+  await page.locator('#sheet-root button[type=submit]').click(); await sleep(800);
+  const saved = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).find((m) => m.uid === 'm2').data.notes, DEMO);
+  expect(saved?.length === 1 && saved[0].seen === false && /Add 2\.5 kg/.test(saved[0].text), `note saved for Ben: ${JSON.stringify(saved)}`);
+  expect(/Not seen yet/.test(await page.locator('main').innerText()), 'admin sees it as not seen yet');
+  // The database refuses (here: member gone) → clear message and a Problems log entry, no crash.
+  await page.evaluate((k) => localStorage.setItem(k, '[]'), DEMO);
+  await page.locator('[data-action="note-write"]').click(); await sleep(400);
+  await page.locator('#sheet-root textarea[name=text]').fill('Second note');
+  await page.locator('#sheet-root button[type=submit]').click(); await sleep(800);
+  expect(/Couldn’t send the note/.test(await page.locator('#toast').innerText()), 'error toast shown');
+  const probs = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-problems') ?? '[]'));
+  expect(probs.some((x) => x.where === 'Coach note'), 'logged to the Problems log');
+  await page.evaluate(() => localStorage.removeItem('lt-problems'));
+  // Member side: the note shows on Today until "Got it".
+  await seed({ notes: [{ id: 'n1', text: 'Great bench this week! Add 2.5 kg next time.', at: now - 3600e3, from: 'Coach', seen: false }], settings: {} });
+  const card = page.locator('.note-card');
+  expect(await card.count() === 1 && /Add 2\.5 kg/.test(await card.innerText()), 'note card on Today');
+  await card.locator('[data-action="note-seen"]').click(); await sleep(500);
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.notes[0].seen === true && await page.locator('.note-card').count() === 0, 'marked seen and hidden');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

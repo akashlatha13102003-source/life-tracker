@@ -57,6 +57,7 @@ const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)')
 /* ================= Icons (simple line set) ================= */
 
 const ICONS = {
+  chat: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5z"/><path d="M8 8.5h8M8 12h5"/>',
   swap: '<path d="M7 4 3 8l4 4"/><path d="M3 8h13a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8a4 4 0 0 1-4-4"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
   share: '<path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
@@ -507,6 +508,7 @@ function todayView() {
     ${head(dateLabel, viewing ? memberName(viewing.email) : 'Today', `${isOwner && !viewing ? `<button class="icon-btn press" data-action="members" aria-label="Members console">${icon('people', 20)}</button>` : ''}<button class="icon-btn press chat-btn" data-tab="chat" aria-label="Ask the AI assistant">${icon('spark', 20, 1.9)}</button>${settingsBtn}`)}
     <div class="stack">
       ${live ? liveBanner(live) : ''}
+      ${coachNotesCard()}
       <section class="card hero recovery-card" style="--glow:color-mix(in srgb, ${rec.color} 35%, transparent)">
         <div class="eyebrow">Recovery${rec.whoop ? ' · WHOOP' : ''}</div>
         <div class="dial-wrap">${dial(rec.score / 100, rec.color, { id: 'score' })}
@@ -533,6 +535,7 @@ function todayView() {
         <button class="press" data-action="weight-add" style="--c:var(--goal)">${icon('scale', 16, 2.2)}Weigh in</button>
       </div>`}
 
+      ${coachNotesAdminCard()}
       ${weeklyReviewCard()}
       ${thisWeekStrip()}
 
@@ -712,6 +715,68 @@ function thisWeekStrip() {
     ${next ? cell('calendar', 'var(--water)', next.when ? `Next · ${next.when}` : 'Next up', esc(next.routine.name), 'data-tab="plan"')
       : cell('calendar', 'var(--text-3)', 'Next', '<i>Not planned</i>', 'data-tab="plan"')}
   </section>`;
+}
+
+/* ---------- Coach notes: an admin leaves a short note, the member sees it on Today ---------- */
+// Saved at users/{member}/notes/{id} as { text, at, from, seen }. Needs the "coach notes" database rule.
+
+const NOTE_MAX = 300;
+const sortedNotes = () => [...(data().notes ?? [])].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+
+/** Member: unread notes from the coach, newest first, until they tap "Got it". */
+function coachNotesCard() {
+  if (viewing) return '';
+  return sortedNotes().filter((n) => !n.seen).slice(0, 3).map((n) => `<section class="card note-card">
+      <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
+        <div class="row-main"><div class="note-from">Note from ${esc(n.from || 'your coach')}</div><div class="row-sub">${esc(fmtAgo(n.at))}</div></div></div>
+      <p class="note-text">${esc(n.text)}</p>
+      <button type="button" class="btn ghost press note-ok" data-action="note-seen" data-id="${esc(n.id)}">${icon('check', 16, 2.4)}Got it</button>
+    </section>`).join('');
+}
+
+/** Admin, while viewing a member: write a note and see whether earlier ones were read. */
+function coachNotesAdminCard() {
+  if (!viewing) return '';
+  const list = sortedNotes().slice(0, 3);
+  return `<section class="card">
+    <div class="card-head"><div class="row-main"><div class="card-title">Coach notes</div>
+      <div class="card-sub">${esc(memberName(viewing.email))} sees them on Today</div></div></div>
+    ${list.map((n) => `<div class="note-sent"><p>${esc(n.text)}</p>
+      <span class="small ${n.seen ? 'note-seen' : 'faint'}">${n.seen ? `${icon('check', 13, 2.6)}Seen` : 'Not seen yet'} · ${esc(fmtAgo(n.at))}</span></div>`).join('')}
+    <button type="button" class="btn tint press" style="--c:var(--train);margin-top:${list.length ? 12 : 0}px" data-action="note-write">${icon('chat', 18, 2.2)}Write a note</button>
+  </section>`;
+}
+
+function noteSheet() {
+  if (!viewing) return;
+  openSheet(`Note to ${memberName(viewing.email)}`, `
+    ${field('Your note', `<textarea name="text" rows="4" maxlength="${NOTE_MAX}" placeholder="e.g. Great squats this week! Add 2.5 kg next time."></textarea>`)}
+    <p class="muted small" style="margin-top:10px">They’ll see it on their Today screen until they tap “Got it”.</p>
+  `, (form, f) => {
+    const text = clean(f.get('text'), NOTE_MAX);
+    if (!text) { toast('Write a note first', true); return false; }
+    sendNote(text);
+  }, 'Send', 'var(--train)');
+  setTimeout(() => document.querySelector('.sheet textarea[name=text]')?.focus(), 80);
+}
+
+async function sendNote(text) {
+  const v = viewing;
+  if (!v) return;
+  const id = makeId();
+  const email = store.user?.email ?? '';
+  const note = { text, at: Date.now(), from: email.includes('@') ? memberName(email) : 'Coach', seen: false };
+  try {
+    await store.memberWrite(v.uid, 'set', 'notes', id, note);
+  } catch (err) {
+    logProblem('Coach note', err);
+    const denied = err?.code === 'permission-denied' || /permission|insufficient/i.test(err?.message ?? '');
+    toast(denied ? 'Couldn’t send: the database rules don’t allow coach notes yet. Add the coach-notes rule in Firebase.' : `Couldn’t send the note: ${err?.message ?? err}`, true);
+    return;
+  }
+  v.data.notes = [...(v.data.notes ?? []), { id, ...note }];
+  toast(`Note sent to ${memberName(v.email)}`);
+  if (viewing?.uid === v.uid) render();
 }
 
 /* ---------- Workout clock with pause ---------- */
@@ -4785,7 +4850,7 @@ function settingsSheet() {
       <div class="row-main"><div class="row-title">Members console</div>
         <div class="row-sub">${memberList ? plural(memberList.length, 'member') : 'See everyone'} · read only · Money stays private</div></div>
       <span class="faint">${icon('right', 18)}</span></button>` : store.mode === 'cloud' ? `<span class="label">Privacy</span>
-    <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner can see your workouts, sleep, weight, goals and plans to help you train. Your <b>Money</b> section stays private.</p></section>` : ''}
+    <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner can see your workouts, sleep, weight, goals and plans to help you train, and can leave you short notes. Your <b>Money</b> section stays private.</p></section>` : ''}
     ${whoopSettings()}
     <span class="label">Body diagrams</span>
     <div class="seg-tabs" role="tablist">${[['male', 'Male'], ['female', 'Female']].map(([v, l]) => `
@@ -5114,6 +5179,8 @@ const ACTIONS = {
   'lib-add-live': (el) => { closeSheet(); addExerciseToSession(el.dataset.name, el.dataset.muscle); go('session'); },
   // Plan
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
+  'note-write': () => noteSheet(),
+  'note-seen': (el) => write(store.update('notes', el.dataset.id, { seen: true, seenAt: Date.now() }), 'Thanks! Your coach will see you read it'),
   'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
   'plan-day': (el) => planDaySheet(Number(el.dataset.i)),
   'plan-mode': (el) => setPlanMode(el.dataset.m),
