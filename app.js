@@ -57,6 +57,7 @@ const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)')
 /* ================= Icons (simple line set) ================= */
 
 const ICONS = {
+  link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
   share: '<path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M3 3l18 18M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3 3.7M6.5 7.6A16.5 16.5 0 0 0 2.5 12s3.5 6 9.5 6a9 9 0 0 0 4.3-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
@@ -1737,7 +1738,7 @@ function planView() {
         <div class="goal-top"><div class="row-main"><div class="row-title">${esc(r.name)}</div>
           <div class="row-sub">${esc(routineMuscles(r).join(' · '))}</div></div>
           <span class="faint">${icon('right', 18)}</span></div>
-        <div class="routine-ex">${r.exercises.slice(0, 4).map((e) => `<span>${esc(e.name)} <b class="num">${e.sets} × ${repsText(e)}</b></span>`).join('')}${r.exercises.length > 4 ? `<span class="faint">+${r.exercises.length - 4} more</span>` : ''}</div>
+        <div class="routine-ex">${r.exercises.slice(0, 4).map((e) => `<span>${e.link || r.exercises[r.exercises.indexOf(e) - 1]?.link ? '<i class="ss-dot" title="Superset"></i>' : ''}${esc(e.name)} <b class="num">${e.sets} × ${repsText(e)}</b></span>`).join('')}${r.exercises.length > 4 ? `<span class="faint">+${r.exercises.length - 4} more</span>` : ''}</div>
         <div class="goal-meta"><span class="num">${plural(r.exercises.length, 'exercise')} · ${plural(routineSets(r), 'set')}</span><span>${onDays.length ? esc(onDays.join(', ')) : 'Not scheduled'}</span></div>
       </button>${isOwner ? `<button type="button" class="routine-share press" data-action="routine-share" data-id="${esc(r.id)}">${icon('share', 15, 2)}Share</button>` : ''}</div>`;
     }).join('')}
@@ -1763,7 +1764,7 @@ function routineExercisesFrom(w) {
     const reps = exSets(e).filter((x) => x.reps > 0).map((x) => Math.min(100, Math.max(1, Math.round(x.reps))));
     if (!reps.length) return null;
     const same = reps.every((r) => r === reps[0]);
-    return { name: e.name, muscle: e.muscle, sets: Math.min(10, reps.length), reps: reps[0], ...(same ? {} : { repsList: reps.slice(0, 10) }) };
+    return { name: e.name, muscle: e.muscle, sets: Math.min(10, reps.length), reps: reps[0], ...(same ? {} : { repsList: reps.slice(0, 10) }), ...(e.link ? { link: true } : {}), ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}) };
   }).filter(Boolean);
 }
 
@@ -2076,7 +2077,7 @@ function routineBody() {
         <button type="button" class="x-btn press" data-action="rt-move" data-i="${i}" data-d="1" aria-label="Move ${esc(e.name)} down" ${i === d.exercises.length - 1 ? 'disabled' : ''}>${icon('down', 15)}</button>
       </div>
       <button type="button" class="x-btn press" data-action="rt-del-ex" data-i="${i}" aria-label="Remove ${esc(e.name)}">${icon('x', 16)}</button>
-    </div><div class="rt-reps" data-rt-reps-row="${i}">${repBoxes(e, i)}</div></div>`).join('') : emptyState('gym', 'Add the exercises for this routine below.')}</section>
+    </div><div class="rt-reps" data-rt-reps-row="${i}">${repBoxes(e, i)}</div>${i < d.exercises.length - 1 ? `<button type="button" class="ss-toggle press ${e.link ? 'on' : ''}" data-action="rt-link" data-i="${i}" aria-pressed="${Boolean(e.link)}">${icon('link', 14, 2.2)}${e.link ? `Superset with ${esc(d.exercises[i + 1].name)}` : 'Superset with next'}</button>` : ''}</div>`).join('') : emptyState('gym', 'Add the exercises for this routine below.')}</section>
     <span class="label">Add exercise</span>
     ${exercisePicker('rt')}
     ${d.id ? `<button type="button" class="btn danger press" style="margin-top:20px" data-action="routine-del" data-id="${esc(d.id)}">${icon('trash', 18)}Delete routine</button>` : ''}`;
@@ -2105,8 +2106,10 @@ function saveRoutine() {
   const exercises = d.exercises.map((e) => {
     const list = repsPerSet(e).map((r) => Math.min(100, Math.max(1, Math.round(num(r)) || 1)));
     const same = list.every((r) => r === list[0]);
-    return { name: e.name, muscle: e.muscle, sets: list.length, reps: list[0], ...(same ? {} : { repsList: list }) };
+    return { name: e.name, muscle: e.muscle, sets: list.length, reps: list[0], ...(same ? {} : { repsList: list }), ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}) };
   });
+  // Superset links: exercise k is paired with k + 1 (the last one can't link to nothing).
+  d.exercises.forEach((e, k) => { if (e.link && k < exercises.length - 1) exercises[k].link = true; });
   if (!exercises.length) { toast('Add at least one exercise', true); return false; }
   if (d.id) write(store.update('routines', d.id, { name, exercises }), 'Routine saved');
   else {
@@ -2157,7 +2160,7 @@ function startRoutine(id) {
   write(store.add('workouts', {
     at: Date.now(), type: 'Gym', status: 'active', routine: r.name, routineId: r.id,
     muscles: routineMuscles(r),
-    exercises: r.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: [], target: { sets: e.sets, reps: e.reps, ...(e.repsList ? { repsList: e.repsList } : {}) }, ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}) })),
+    exercises: r.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: [], target: { sets: e.sets, reps: e.reps, ...(e.repsList ? { repsList: e.repsList } : {}) }, ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}), ...(e.link ? { link: true } : {}) })),
     minutes: 0, intensity: 'Medium', calories: 0, steps: 0, notes: '',
   }), `${r.name} started`);
   route = 'session';
@@ -3327,7 +3330,10 @@ function sessionView() {
           <div class="hm-chips">${top3.map((t, k) => `<button type="button" class="hm-chip num press" ${useAttrs(t.kg, t.reps)} aria-label="Record ${k + 1}: ${t.kg ? `${fmtKg(t.kg)} kg × ` : ''}${t.reps}, ${esc(fmtDate(t.at))}" title="${esc(fmtDate(t.at))}"><span class="rk r${k + 1}">${k + 1}</span>${short(t.kg, t.reps)}</button>`).join('')}</div></div>` : ''}
       </div>`;
 
-    return `<section class="card ex-card" data-ex="${i}">
+    const ssIn = Boolean(e.link || exercises[i - 1]?.link);
+    const ssPos = !ssIn ? '' : !exercises[i - 1]?.link ? 'ss-first' : e.link ? 'ss-mid' : 'ss-last';
+    const linker = i < exercises.length - 1 ? `<div class="ss-gap"><button type="button" class="ss-toggle press ${e.link ? 'on' : ''}" data-action="session-link" data-i="${i}" aria-pressed="${Boolean(e.link)}">${icon('link', 14, 2.2)}${e.link ? 'Superset' : 'Superset with next'}</button></div>` : '';
+    return `<section class="card ex-card ${ssIn ? `in-ss ${ssPos}` : ''}" data-ex="${i}">
       <div class="ex-head">
         <div class="row-main">
           <div class="row-title">${esc(e.name)}</div>
@@ -3347,6 +3353,7 @@ function sessionView() {
           <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>`;
       }).join('')}
       </div>${!cardio && sets.length === 1 && !sets[0].warm ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
+      ${(() => { const p = progressionFor(e, s.id, work.length); return p ? `<button type="button" class="prog-chip press ${p.up ? 'up' : 'stay'}" data-action="use-set" data-i="${i}" data-kg="${p.kg}" data-reps="${p.reps}">${icon(p.up ? 'up' : 'check', 14, 2.4)}<b>${esc(p.text)}</b><span>${esc(p.why)}</span></button>` : ''; })()}
       <div class="log-row ${cardio ? 'cardio' : ''}">
         ${cardio ? '' : `<div class="num-field">
           <span>kg</span>
@@ -3366,7 +3373,7 @@ function sessionView() {
       ${!noLoad(e) && isBarbell(e) ? `<p class="plate-line" data-plates="${i}">${esc(plateText(num(kgVal)))}</p>` : ''}
       ${timed ? `<button type="button" class="btn ghost press stopwatch ${run ? 'running' : ''}" data-action="session-timer" data-i="${i}">${icon(run ? 'pause' : 'play', 18, 2.2)}<span class="num" data-timer-label>${run ? `${fmtClock(Date.now() - timerRun.start)} · Stop` : 'Start timer'}</span></button>` : ''}
       <button class="btn tint press log-btn" style="--c:var(--train)" data-action="session-log" data-i="${i}">${icon('check', 18, 2.6)}Log set ${work.length + 1}${goalSets ? ` of ${goalSets}` : ''}</button>
-    </section>`;
+    </section>${linker}`;
   }).join('');
 
   return `
@@ -3823,6 +3830,68 @@ function logSet(i) {
   const pr = !noLoad(e) && prevBest !== undefined && kg > prevBest;
   write(store.update('workouts', s.id, { exercises }), pr ? `New PR: ${fmtKg(kg)} kg 🏆` : `Set ${workSets(e).length + 1} logged`);
   if (navigator.vibrate) navigator.vibrate(12);
+  supersetNext(s.exercises, i);
+}
+
+/** How much to add: dumbbells 2 kg, big leg lifts 5 kg, everything else 2.5 kg. */
+function progressionStep(e) {
+  const eq = equipmentOf(e.name);
+  if (eq === 'Dumbbell' || /\bdumbbell\b/i.test(e.name)) return 2;
+  if (/\b(squat|deadlift|leg press|hip thrust)\b/i.test(e.name)) return 5;
+  return 2.5;
+}
+/**
+ * Next-weight suggestion for working set j, from the last session.
+ * With a plan: every planned rep hit last time → add weight; otherwise stay. Without a plan: same weight on every
+ * set and 10+ reps each → add weight; otherwise no suggestion.
+ */
+function progressionFor(e, sid, j) {
+  if (noLoad(e)) return null;
+  const last = lastPerformance(e.name, sid);
+  const sets = last ? workSets(last.ex).filter((x) => x.reps > 0 && x.kg > 0) : [];
+  if (!sets.length) return null;
+  const ref = sets[Math.min(j, sets.length - 1)];
+  const plan = e.target ? repsPerSet({ sets: e.target.sets, reps: e.target.reps, repsList: e.target.repsList }) : null;
+  const inc = progressionStep(e);
+  const reps = plan?.[j] ?? ref.reps;
+  if (plan) {
+    const hit = sets.length >= plan.length && plan.every((r, k) => (sets[k]?.reps ?? 0) >= r);
+    return hit
+      ? { up: true, kg: ref.kg + inc, reps, text: `Try ${fmtKg(ref.kg + inc)} kg (+${fmtKg(inc)})`, why: 'you hit every planned rep last time' }
+      : { up: false, kg: ref.kg, reps, text: `Stay at ${fmtKg(ref.kg)} kg`, why: `hit all ${plan.join('·')} reps first` };
+  }
+  const top = sets[0].kg;
+  if (sets.length >= 2 && sets.every((x) => x.kg === top && x.reps >= 10)) {
+    return { up: true, kg: ref.kg + inc, reps, text: `Try ${fmtKg(ref.kg + inc)} kg (+${fmtKg(inc)})`, why: `you did ${sets.length} × 10+ last time` };
+  }
+  return null;
+}
+
+/** Superset: exercise k is linked to k + 1. Returns [first, last] of the chain containing i, or null. */
+function supersetChain(list, i) {
+  if (!list[i]?.link && !list[i - 1]?.link) return null;
+  let a = i; while (list[a - 1]?.link) a -= 1;
+  let b = i; while (list[b]?.link) b += 1;
+  return [a, b];
+}
+/** After a set in a superset, jump to the next exercise in it (back to the first after the last). */
+function supersetNext(list, i) {
+  const chain = supersetChain(list, i);
+  if (!chain) return;
+  const next = i < chain[1] ? i + 1 : chain[0];
+  setTimeout(() => {
+    const card = document.querySelector(`.ex-card[data-ex="${next}"]`);
+    if (!card) return;
+    card.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'center' });
+    card.classList.remove('ss-next'); void card.offsetWidth; card.classList.add('ss-next');
+  }, 120);
+}
+function toggleLink(i) {
+  const s = activeSession();
+  const e = s?.exercises?.[i];
+  if (!e || i >= s.exercises.length - 1) return;
+  const exercises = s.exercises.map((x, k) => (k === i ? { ...x, link: !x.link } : x));
+  write(store.update('workouts', s.id, { exercises }), e.link ? 'Superset removed' : `Superset: ${e.name} + ${s.exercises[i + 1].name}`);
 }
 
 /** Tap a set number: marks it as a warm-up (or back to a working set). */
@@ -4319,6 +4388,7 @@ const ACTIONS = {
   'session-step': (el) => stepField(Number(el.dataset.i), el.dataset.f, Number(el.dataset.d)),
   'session-warm': (el) => toggleWarm(Number(el.dataset.i), Number(el.dataset.j)),
   'session-timed': (el) => toggleTimed(Number(el.dataset.i)),
+  'session-link': (el) => toggleLink(Number(el.dataset.i)),
   'session-timer': (el) => toggleTimer(Number(el.dataset.i)),
   'session-del-set': (el) => {
     const s = activeSession();
@@ -4500,11 +4570,13 @@ const ACTIONS = {
     rerenderRoutine();
   },
   'rt-del-ex': (el) => { routineDraft?.exercises.splice(Number(el.dataset.i), 1); rerenderRoutine(); },
+  'rt-link': (el) => { const e = routineDraft?.exercises[Number(el.dataset.i)]; if (!e) return; e.link = !e.link; rerenderRoutine(); },
   'rt-move': (el) => {
     const list = routineDraft?.exercises;
     const i = Number(el.dataset.i); const j = i + Number(el.dataset.d);
     if (!list || j < 0 || j >= list.length) return;
     [list[i], list[j]] = [list[j], list[i]];
+    [list[i], list[j]].forEach((x) => { delete x.link; });
     rerenderRoutine();
   },
   'start-routine': (el) => { closeSheet(); startRoutine(el.dataset.id); },
