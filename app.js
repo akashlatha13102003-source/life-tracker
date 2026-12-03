@@ -4418,6 +4418,7 @@ function settingsSheet() {
     <div class="stack" style="margin-top:14px;gap:10px">
       ${store.mode === 'cloud' ? `<button type="button" class="btn ghost press" data-action="copy-uid">${icon('copy', 18)}Copy my User ID</button>` : ''}
       <button type="button" class="btn ghost press" data-action="export">${icon('download', 18)}Download a backup</button>
+      ${viewing ? '' : `<button type="button" class="btn ghost press" data-action="import">${icon('up', 18)}Restore from a backup</button>`}
       ${store.mode === 'cloud' ? `<button type="button" class="btn danger press" data-action="signout">${icon('logout', 18)}Sign out</button>` : ''}
     </div>
   `, (form, f) => {
@@ -4429,15 +4430,75 @@ function settingsSheet() {
   });
 }
 
+// Everything the app saves (always your own data, even while looking at a member).
+const BACKUP_COLS = ['workouts', 'expenses', 'water', 'goals', 'weights', 'routines', 'exercises', 'checkins', 'whoop'];
+
 function exportBackup() {
-  const d = data();
-  const backup = { exportedAt: new Date().toISOString(), settings: d.settings, workouts: d.workouts, expenses: d.expenses, water: d.water, goals: d.goals, weights: d.weights, routines: d.routines, exercises: d.exercises, checkins: d.checkins };
+  const d = store.data;
+  const backup = { app: 'life-tracker', version: 2, exportedAt: new Date().toISOString(), settings: d.settings, ...Object.fromEntries(BACKUP_COLS.map((c) => [c, d[c] ?? []])) };
   const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `life-tracker-backup-${toDateInput(Date.now())}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/**
+ * Restore: adds back anything in the backup file that isn't in the app. Nothing already in the app is
+ * changed or deleted, so restoring twice (or an older file) is always safe.
+ */
+function importBackup() {
+  if (viewing) return;
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'application/json,.json';
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 25e6) { toast('That file is too big to be a Life Tracker backup', true); return; }
+    let b;
+    try { b = JSON.parse(await file.text()); } catch { toast('That file isn’t a Life Tracker backup', true); return; }
+    if (!b || typeof b !== 'object' || !BACKUP_COLS.some((c) => Array.isArray(b[c]))) { toast('That file isn’t a Life Tracker backup', true); return; }
+
+    const mine = store.data;
+    const todo = [];
+    const per = {};
+    for (const c of BACKUP_COLS) {
+      if (!Array.isArray(b[c])) continue;
+      const have = new Set((mine[c] ?? []).map((x) => x.id));
+      for (const item of b[c]) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const { id, ...rest } = item;
+        const key = typeof id === 'string' && id ? id : makeId();
+        if (have.has(key) || JSON.stringify(rest).length > 200000) continue;
+        todo.push([c, key, rest]);
+        per[c] = (per[c] ?? 0) + 1;
+      }
+    }
+    // Settings: only ones you don't have yet (your current budget, plan and so on stay as they are).
+    const missing = Object.fromEntries(Object.entries(b.settings && typeof b.settings === 'object' ? b.settings : {})
+      .filter(([k]) => !(k in (mine.settings ?? {})) && !['whoop', 'sleepPending'].includes(k)));
+    const when = b.exportedAt ? fmtLongDate(Date.parse(b.exportedAt)) : 'an older backup';
+    const names = { workouts: 'workout', expenses: 'expense', goals: 'goal', weights: 'weigh-in', routines: 'routine', exercises: 'custom exercise', checkins: 'sleep log', whoop: 'WHOOP day', water: 'water log' };
+    if (!todo.length && !Object.keys(missing).length) { toast(`Nothing to restore · everything from ${when} is already here`); return; }
+    const list = Object.entries(per).map(([c, n]) => plural(n, names[c] ?? c)).join(', ');
+    const ok = await askConfirm({
+      title: 'Restore this backup?',
+      message: `Backup from ${when}. Adds back ${list || 'a few settings'}. Nothing you have now is changed or deleted.`,
+      yes: 'Restore', no: 'Cancel', danger: false,
+    });
+    if (!ok) return;
+    toast(`Restoring ${plural(todo.length, 'item')}…`);
+    try {
+      for (let k = 0; k < todo.length; k += 50) await Promise.all(todo.slice(k, k + 50).map(([c, id, obj]) => store.set(c, id, obj)));
+      if (Object.keys(missing).length) await store.saveSettings(missing);
+      toast(`Restored ${plural(todo.length, 'item')} ✓`);
+    } catch (err) {
+      toast(`Restore stopped: ${err?.message ?? err}. Run it again to finish.`, true);
+    }
+  });
+  input.click();
 }
 
 /* ================= Events ================= */
@@ -4729,6 +4790,7 @@ const ACTIONS = {
     try { await navigator.clipboard.writeText(store.user.uid); toast('User ID copied'); } catch { toast('Copy failed. Select the ID and copy it.', true); }
   },
   'export': () => exportBackup(),
+  'import': () => importBackup(),
   'signout': async () => { closeSheet(); exitMember(true); await store.signOut(); },
 };
 

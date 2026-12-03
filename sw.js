@@ -1,5 +1,5 @@
 // Lets the app open without internet. App files: fresh copy when online, saved copy when offline.
-const CACHE = 'life-tracker-v41';
+const CACHE = 'life-tracker-v42';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './store.js', './firebase-config.js', './body-paths.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/icon-180.png', './icons/icon-512.png',
@@ -43,18 +43,23 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  // Always ask the server whether a file changed, so updates show up right away.
-  event.respondWith(
-    fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
-        }
-        return res;
-      })
-      .catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html'))),
-  );
+  // Ask the server for the newest file, but never make you wait on weak signal (gym basements!):
+  // if it hasn't answered in 2.5 s, open with the saved copy and let the update finish in the background.
+  const network = fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))
+    .then((res) => {
+      if (res.ok) {
+        const copy = res.clone();
+        return caches.open(CACHE).then((c) => c.put(req, copy)).then(() => res, () => res);
+      }
+      return res;
+    });
+  event.waitUntil(network.then(() => {}, () => {}));
+  event.respondWith((async () => {
+    const saved = await caches.match(req, { ignoreSearch: true });
+    if (!saved) return network.catch(() => caches.match('./index.html'));
+    const quick = await Promise.race([network.catch(() => null), new Promise((r) => setTimeout(() => r(null), 2500))]);
+    return quick && quick.ok ? quick : saved;
+  })());
 });
 
 // ---------- Push reminders ----------
