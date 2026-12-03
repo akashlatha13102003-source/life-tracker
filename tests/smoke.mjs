@@ -155,6 +155,25 @@ await check('Restore adds only what is missing', async () => {
   expect(d.expenses.length === 1 && d.settings.budget === 15000 && d.settings.weightGoal === 70, 'expense added, my budget kept');
 });
 
+// ---------------------------------------------------------------- recovery message matches the score
+await check('Recovery: high score with a high-load warning reads consistently', async () => {
+  const sets = (n) => Array.from({ length: n }, () => [60, 8]);
+  await seed({ workouts: [done('a', 9, [ex('Bench press', 'Chest', sets(10))]), done('b', 16, [ex('Bench press', 'Chest', sets(10))]),
+    done('c', 23, [ex('Bench press', 'Chest', sets(10))]), done('d', 30, [ex('Bench press', 'Chest', sets(10))]), done('e', 5, [ex('Bench press', 'Chest', sets(18))])], settings: {} });
+  const text = (await page.locator('main section').first().innerText()).replace(/\s+/g, ' ');
+  expect(/Ready to push/.test(text) && /Recovered overall, but training load/.test(text), `got: ${text.slice(0, 160)}`);
+});
+
+// ---------------------------------------------------------------- plan shows runs and walks
+await check('Plan shows a run on a day with no routine', async () => {
+  const mon = new Date(); const dow = (mon.getDay() + 6) % 7; mon.setDate(mon.getDate() - dow); mon.setHours(7, 0, 0, 0);
+  const runAt = dow === 0 ? now - 60000 : mon.getTime();
+  await seed({ workouts: [{ id: 'run', at: runAt, type: 'Run', status: 'done', minutes: 30, intensity: 'Medium', calories: 0, steps: 0, notes: '' }], settings: {} }, '#plan');
+  await page.locator('[data-action="plan-tab"][data-t="schedule"]').click(); await sleep(400);
+  const day0 = await page.locator('.plan-day').nth(dow === 0 ? 0 : 0).innerText();
+  expect(/Run · 30 min/.test(day0), `Monday row: ${day0.replace(/\s+/g, ' ')}`);
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

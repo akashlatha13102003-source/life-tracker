@@ -1753,10 +1753,12 @@ function planView() {
         const past = date < startOfDay() && !today;
         // Trained on a day with no routine planned: show what you did, and offer to save it to the plan.
         const unplannedGym = !r ? gymWorkoutOn(date) : null;
+        const other = !r && !unplannedGym ? ws.filter((w) => sameDay(w.at, date) && w.type !== 'Gym') : [];
         const end = done ? `<span class="status" style="--s:var(--good)">${icon('check', 15, 2.4)}Done</span>`
           : today ? '<span class="pill">Today</span>' : past && r ? '<span class="faint small">Missed</span>' : `<span class="faint">${icon('right', 18)}</span>`;
         const [ic, color, title, sub] = r ? ['gym', 'var(--water)', r.name, `${routineMuscles(r).join(' · ')} · ${plural(r.exercises.length, 'exercise')}`]
           : unplannedGym ? ['gym', 'var(--good)', workoutLabel(unplannedGym), 'Not in your plan · tap to save it']
+            : other.length ? [typeIcon(other[0].type), 'var(--train)', other.map((w) => `${w.type} · ${w.minutes} min`).join(', '), rest ? 'On your rest day' : 'Not in your plan']
             : rest ? ['moon', 'var(--text-3)', 'Rest day', 'Recover and come back stronger']
               : ['plus', 'var(--text-3)', today ? 'Plan today' : 'Not planned', 'Tap to pick a routine'];
         return `<button class="card row plan-day press ${today ? 'is-today' : ''}" data-action="plan-day" data-i="${i}">
@@ -2561,7 +2563,7 @@ function recoveryStatus() {
   if (ci && Number(ci.sleep) < 6.5) why.push([90 - Number(ci.sleep) * 10, `only ${fmtSleep(ci.sleep)} of sleep`]);
   why.sort((a, b) => b[0] - a[0]);
   const good = ci && Number(ci.sleep) >= 7 ? `slept ${fmtSleep(ci.sleep)} · muscles fresh` : 'muscles fresh · normal training load';
-  const reason = why.length ? why.slice(0, 2).map((w) => w[1]).join(' · ') : good;
+  let reason = why.length ? why.slice(0, 2).map((w) => w[1]).join(' · ') : good;
 
   // With WHOOP connected, its own recovery (from HRV, resting heart rate and sleep) replaces the estimate.
   const wd = whoopToday();
@@ -2572,6 +2574,11 @@ function recoveryStatus() {
   // Smarter advice when today's plan works muscles that are still tired.
   if (targets.length && worst && worst[1] >= 60) {
     tier.advice = `Your plan works ${name(worst[0]).toLowerCase()}, still ${worst[1]}% fatigued. Go lighter, or swap with another day's routine.`;
+  }
+  // Ready to push, but something is running high: say both, so the message matches the score.
+  if (score >= 75 && why.length) {
+    reason = `Recovered overall, but ${why[0][1]}`;
+    if (!(targets.length && worst && worst[1] >= 60)) tier.advice = 'Good to train today. Skip max attempts until your week evens out.';
   }
   return { score, ...tier, reason: reason.charAt(0).toUpperCase() + reason.slice(1), ci, ratio, run, worst, targets, planned, trainedToday };
 }
