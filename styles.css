@@ -1674,3 +1674,12 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .rv-short { display: flex; align-items: flex-start; gap: 9px; padding: 6px 0; font-size: 13px; color: var(--text-2); line-height: 1.35; }
 .rv-short b { color: var(--text); font-weight: 600; }
 .rv-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--warning); }
+
+/* ---------- "This week" strip (Today) ---------- */
+.tw-strip { display: grid; grid-template-columns: repeat(3, 1fr); padding: 4px; gap: 0; }
+.tw-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 10px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; line-height: 1.2; }
+.tw-cell + .tw-cell { border-left: 1px solid var(--line); }
+.tw-cell small { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tw-cell small svg { flex: none; color: var(--c); }
+.tw-cell b { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tw-cell b i { font-style: normal; font-size: 12px; color: var(--text-3); font-weight: 600; }

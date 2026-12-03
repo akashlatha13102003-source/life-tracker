@@ -219,6 +219,22 @@ await check('Weekly review on Monday: plan done, PR, short muscles, sleep; hides
   } finally { await p.close(); }
 });
 
+// ---------------------------------------------------------------- "This week" strip
+await check('This week strip: done of planned, week streak, next session', async () => {
+  const wed = new Date(2026, 11, 2, 10, 0).getTime(); // Wednesday 2 Dec 2026
+  const w = (id, t) => ({ ...done(id, 0, [ex('Bench press', 'Chest', [[60, 8]])]), at: t });
+  const r = (id, name) => ({ id, name, createdAt: id === 'push' ? 1 : 2, exercises: [{ name: 'Bench press', muscle: 'Chest', sets: 3, reps: 8 }] });
+  const p = await datedPage(wed);
+  try {
+    await seed({ routines: [r('push', 'Push'), r('legs', 'Legs')], settings: { plan: { days: ['push', null, null, 'legs', null, null, null] } },
+      workouts: [w('a', wed - 2 * DAY), w('b', wed - 8 * DAY)] }, '#today', p);
+    const text = (await p.locator('.tw-strip').innerText()).replace(/\s+/g, ' ');
+    expect(/This week 1 of 2/.test(text), `done of planned: ${text}`);
+    expect(/Streak 2 weeks/.test(text), `week streak: ${text}`);
+    expect(/Next · Tomorrow Legs/.test(text), `next session: ${text}`);
+  } finally { await p.close(); }
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

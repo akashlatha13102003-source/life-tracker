@@ -521,6 +521,7 @@ function todayView() {
       </div>`}
 
       ${weeklyReviewCard()}
+      ${thisWeekStrip()}
 
       <section class="card">
         <div class="card-head"><div class="card-title">Training minutes</div><div class="card-sub">Last 7 days</div></div>
@@ -654,6 +655,41 @@ function weeklyReviewCard() {
         <span class="rv-dot"></span><span><b>${esc(x.name)}</b> ${fmtSets(x.done)} of ${x.target} sets: ${esc(REGION_TIPS[x.id])}</span></div>`).join('')}`
       : r.checked && r.cur.sets ? `<div class="rv-line good">${icon('check', 15, 2.6)}<span>Every muscle you train hit its weekly set target.</span></div>` : ''}
     ${r.cur.sets === 0 && r.planned ? `<p class="muted small" style="margin-top:10px">No workouts last week. A fresh start this week: even one session counts.</p>` : ''}
+  </section>`;
+}
+
+/* ---------- "This week" strip on Today ---------- */
+
+const SHORT_DAY = (i) => DAY_NAMES[i].slice(0, 3);
+/** The next planned gym session: { routine, when } ("Today", "Tomorrow", "Thu"), or null. */
+function nextPlanned() {
+  const days = planDays();
+  const today = dayIndex();
+  const doneToday = Boolean(activeSession()) || doneWorkouts().some((w) => isToday(w.at) && isGymDone(w));
+  for (let k = doneToday ? 1 : 0; k <= 7; k += 1) {
+    const r = routineById(days[(today + k) % 7]);
+    if (r) return { routine: r, when: k === 0 ? 'Today' : k === 1 ? 'Tomorrow' : SHORT_DAY((today + k) % 7) };
+  }
+  return null;
+}
+
+function thisWeekStrip() {
+  const ws = doneWorkouts();
+  const weekStart = startOfWeek().getTime();
+  const gym = ws.filter((w) => w.at >= weekStart && isGymDone(w)).length;
+  const other = ws.filter((w) => w.at >= weekStart && !isGymDone(w)).length;
+  const planned = plannedPerWeek();
+  if (!ws.length && !planned) return '';
+  const days = streak(ws);
+  const weeks = weekStreaks(ws).current;
+  const next = nextPlanned();
+  const cell = (ic, color, label, value, attrs = '') => `<${attrs ? 'button type="button"' : 'div'} class="tw-cell${attrs ? ' press' : ''}" style="--c:${color}" ${attrs}>
+      <small>${icon(ic, 12, 2.4)}${esc(label)}</small><b class="num">${value}</b></${attrs ? 'button' : 'div'}>`;
+  return `<section class="card tw-strip" aria-label="This week">
+    ${cell('gym', 'var(--train)', 'This week', `${gym}${planned ? `<i> of ${planned}</i>` : `<i> ${gym === 1 ? 'workout' : 'workouts'}</i>`}${other ? `<i> +${other}</i>` : ''}`)}
+    ${days >= 3 ? cell('flame', 'var(--warning)', 'In a row', `${days}<i> days</i>`) : cell('flame', 'var(--warning)', 'Streak', `${weeks}<i> ${weeks === 1 ? 'week' : 'weeks'}</i>`)}
+    ${next ? cell('calendar', 'var(--water)', `Next · ${next.when}`, esc(next.routine.name), 'data-tab="plan"')
+      : cell('calendar', 'var(--text-3)', 'Next', '<i>Not planned</i>', 'data-tab="plan"')}
   </section>`;
 }
 
