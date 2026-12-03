@@ -3353,7 +3353,7 @@ function sessionView() {
           <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>`;
       }).join('')}
       </div>${!cardio && sets.length === 1 && !sets[0].warm ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
-      ${(() => { const p = progressionFor(e, s.id, work.length); return p ? `<button type="button" class="prog-chip press ${p.up ? 'up' : 'stay'}" data-action="use-set" data-i="${i}" data-kg="${p.kg}" data-reps="${p.reps}">${icon(p.up ? 'up' : 'check', 14, 2.4)}<b>${esc(p.text)}</b><span>${esc(p.why)}</span></button>` : ''; })()}
+      ${(() => { const p = progressionFor(e, s.id, work.length); return p ? `<button type="button" class="prog-chip press ${p.up ? 'up' : p.down ? 'down' : 'stay'}" data-action="use-set" data-i="${i}" data-kg="${p.kg}" data-reps="${p.reps}">${icon(p.up ? 'up' : p.down ? 'down' : 'check', 14, 2.4)}<b>${esc(p.text)}</b><span>${esc(p.why)}</span></button>` : ''; })()}
       <div class="log-row ${cardio ? 'cardio' : ''}">
         ${cardio ? '' : `<div class="num-field">
           <span>kg</span>
@@ -3842,8 +3842,9 @@ function progressionStep(e) {
 }
 /**
  * Next-weight suggestion for working set j, from the last session.
- * With a plan: every planned rep hit last time → add weight; otherwise stay. Without a plan: same weight on every
- * set and 10+ reps each → add weight; otherwise no suggestion.
+ * With a plan: every planned rep hit last time → add weight; otherwise stay.
+ * Without a plan, a rep-range rule per set (works for pyramids and changing weights), from the same set last time:
+ * 12+ reps → add weight · 6–11 reps → same weight, one more rep · under 6 reps → a little lighter.
  */
 function progressionFor(e, sid, j) {
   if (noLoad(e)) return null;
@@ -3860,9 +3861,15 @@ function progressionFor(e, sid, j) {
       ? { up: true, kg: ref.kg + inc, reps, text: `Try ${fmtKg(ref.kg + inc)} kg (+${fmtKg(inc)})`, why: 'you hit every planned rep last time' }
       : { up: false, kg: ref.kg, reps, text: `Stay at ${fmtKg(ref.kg)} kg`, why: `hit all ${plan.join('·')} reps first` };
   }
-  const top = sets[0].kg;
-  if (sets.length >= 2 && sets.every((x) => x.kg === top && x.reps >= 10)) {
-    return { up: true, kg: ref.kg + inc, reps, text: `Try ${fmtKg(ref.kg + inc)} kg (+${fmtKg(inc)})`, why: `you did ${sets.length} × 10+ last time` };
+  const was = `${fmtKg(ref.kg)} × ${ref.reps} last time`;
+  if (ref.reps >= 12) {
+    return { up: true, kg: ref.kg + inc, reps: Math.max(8, ref.reps - 2), text: `Try ${fmtKg(ref.kg + inc)} kg (+${fmtKg(inc)})`, why: was };
+  }
+  if (ref.reps >= 6) {
+    return { up: false, kg: ref.kg, reps: ref.reps + 1, text: `${fmtKg(ref.kg)} kg · aim for ${ref.reps + 1} reps`, why: was };
+  }
+  if (ref.kg - inc > 0) {
+    return { up: false, down: true, kg: ref.kg - inc, reps: 8, text: `Try ${fmtKg(ref.kg - inc)} kg (−${fmtKg(inc)})`, why: `only ${ref.reps} reps at ${fmtKg(ref.kg)} kg` };
   }
   return null;
 }
