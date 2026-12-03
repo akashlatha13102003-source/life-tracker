@@ -1702,3 +1702,12 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .swap-txt b { font-size: 13px; font-weight: 600; line-height: 1.3; }
 .swap-txt small { font-size: 11px; color: var(--text-3); }
 .swap-pill { flex: none; background: var(--warning); color: #1a1300; }
+
+/* ---------- Effort per set (RPE) ---------- */
+.rpe-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.rpe-row > span { font-size: 12px; color: var(--text-3); margin-right: 2px; white-space: nowrap; }
+.rpe-opt { flex: 1; min-width: 0; padding: 7px 0; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font: inherit; font-size: 12px; font-weight: 600; }
+.rpe-opt.r9, .rpe-tag.r9 { color: var(--warning); }
+.rpe-opt.r10, .rpe-tag.r10 { color: #ff7b7b; }
+.rpe-opt.r6, .rpe-tag.r6 { color: var(--good); }
+.rpe-tag { flex: none; padding: 3px 8px; border-radius: 999px; border: 0; background: var(--surface-3); color: var(--text-2); font: inherit; font-size: 11px; font-weight: 700; }

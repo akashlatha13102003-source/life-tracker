@@ -272,6 +272,32 @@ await check('Smart swap: tired shoulders → start Legs today, plan unchanged', 
   } finally { await p.context().close(); }
 });
 
+// ---------------------------------------------------------------- effort per set (RPE)
+await check('Effort per set: one-tap rating, hold weight after Max, heavier fatigue', async () => {
+  const maxed = (rpe) => [[40, 12], [40, 12], [40, 12]].map(([kg, reps]) => ({ kg, reps, ...(rpe ? { rpe } : {}) }));
+  const past = (rpe) => ({ ...done('w1', 2, []), exercises: [{ name: 'Incline machine press', muscle: 'Chest', sets: maxed(rpe) }] });
+  await seed({ workouts: [past(10), live([ex('Incline machine press', 'Chest', [])])], settings: {} }, '#session');
+  const card = page.locator('.ex-card[data-ex="0"]');
+  const chip = await card.locator('.prog-chip').innerText();
+  expect(/Stay at 40 kg/.test(chip) && /max effort/.test(chip), `holds after a Max set: ${chip.replace(/\s+/g, ' ')}`);
+  await card.locator('input[data-f=kg]').fill('40'); await card.locator('input[data-f=reps]').fill('10');
+  await card.locator('[data-action="session-log"]').click(); await sleep(500);
+  expect(await card.locator('.rpe-row').count() === 1, 'rating row under the new set');
+  await card.locator('.rpe-row [data-v="9"]').click(); await sleep(500);
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.workouts.find((w) => w.id === 'live').exercises[0].sets[0].rpe === 9, 'saved as rpe 9');
+  expect(await card.locator('.rpe-row').count() === 0 && /Hard/.test(await card.locator('.rpe-tag').innerText()), 'row closes, set shows Hard');
+  // Same sets yesterday-ish: rated Max → upper chest more fatigued than unrated.
+  const upperChest = async (rpe) => {
+    await seed({ workouts: [{ ...past(rpe), at: now - 0.3 * DAY }], settings: {} }, '#train');
+    await page.locator('[data-action="map-mode"][data-t="fatigue"]').first().click(); await sleep(1200);
+    const text = await page.locator('.bm-fig').first().locator('xpath=ancestor::section[1]').innerText();
+    return Number((text.match(/Upper chest\s+(\d+)%/) ?? [])[1]);
+  };
+  const plain = await upperChest(0); const hard = await upperChest(10);
+  expect(hard > plain, `Max sets tire more (${hard}% vs ${plain}%)`);
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

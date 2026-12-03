@@ -206,6 +206,11 @@ const normName = (n) => clean(n).toLowerCase();
 const titleCase = (n) => clean(n).toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
 const fmtKg = (v) => `${Math.round(v * 10) / 10}`;
 const setText = (e, s) => (isCardio(e) ? `${s.reps} min` : isTimed(e) ? `${s.kg > 0 ? `${fmtKg(s.kg)} kg · ` : ''}${fmtSecs(s.reps)}` : s.kg > 0 ? `${fmtKg(s.kg)} kg × ${s.reps}` : `${s.reps} reps`);
+/* Effort per set (optional): Easy / Good / Hard / Max, stored as rpe 6 / 8 / 9 / 10 on the set. */
+const RPE_OPTS = [[6, 'Easy'], [8, 'Good'], [9, 'Hard'], [10, 'Max']];
+const rpeLabel = (v) => (v >= 10 ? 'Max' : v >= 9 ? 'Hard' : v >= 7 ? 'Good' : 'Easy');
+/** Hard sets tire a muscle a bit more, easy ones a bit less. */
+const rpeFactor = (v) => (!v ? 1 : v >= 10 ? 1.25 : v >= 9 ? 1.12 : v <= 6 ? 0.9 : 1);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** "4 × 8 @ 60 kg, 1 × 6 @ 65 kg": groups back-to-back identical sets. */
 function summariseSets(e, sets) {
@@ -1551,7 +1556,7 @@ function workoutEditor(id) {
       ...e, // keeps seconds mode, superset link and the routine plan
       name: e.name,
       muscle: e.muscle ?? guessMuscle(e.name) ?? 'Chest',
-      sets: exSets(e).map((s) => ({ kg: s.kg || 0, reps: s.reps || 0, ...(s.at ? { at: s.at } : {}), ...(s.warm ? { warm: true } : {}) })),
+      sets: exSets(e).map((s) => ({ kg: s.kg || 0, reps: s.reps || 0, ...(s.at ? { at: s.at } : {}), ...(s.warm ? { warm: true } : {}), ...(s.rpe ? { rpe: s.rpe } : {}) })),
     })),
   };
   openSheet(w ? 'Edit workout' : 'Log past workout', editorBody(), () => saveEditor(), 'Save', 'var(--train)');
@@ -1609,7 +1614,7 @@ function saveEditor() {
   const minutes = Math.round(num(d.minutes));
   if (!(minutes >= 1 && minutes <= 600)) { toast('Duration: 1 to 600 minutes', true); return false; }
   const exercises = d.exercises
-    .map((e) => ({ ...e, sets: e.sets.filter((s) => s.reps > 0).map((s) => ({ kg: e.muscle === 'Cardio' ? 0 : Math.max(0, Math.min(1000, s.kg)), reps: s.reps, at: s.at ?? d.at, ...(s.warm ? { warm: true } : {}) })) }))
+    .map((e) => ({ ...e, sets: e.sets.filter((s) => s.reps > 0).map((s) => ({ kg: e.muscle === 'Cardio' ? 0 : Math.max(0, Math.min(1000, s.kg)), reps: s.reps, at: s.at ?? d.at, ...(s.warm ? { warm: true } : {}), ...(s.rpe && !s.warm ? { rpe: s.rpe } : {}) })) }))
     .filter((e) => e.sets.length);
   if (!exercises.length) { toast('Add at least one set with reps', true); return false; }
   const muscles = [...new Set(exercises.map((e) => e.muscle))];
@@ -2585,7 +2590,7 @@ function setEvents() {
       const m = musclesFor(e.name, muscleOf(e));
       if (!m.p.length && !m.s.length) continue;
       const timed = isTimed(e);
-      for (const s of workSets(e)) if ((s.reps || 0) > 0) out.push({ at: s.at ?? w.at, kg: timed ? 0 : s.kg || 0, reps: timed ? 10 : s.reps || 0, m, name: e.name, live: isActive(w) });
+      for (const s of workSets(e)) if ((s.reps || 0) > 0) out.push({ at: s.at ?? w.at, kg: timed ? 0 : s.kg || 0, reps: timed ? 10 : s.reps || 0, m, name: e.name, live: isActive(w), rpe: s.rpe });
     }
   }
   return out;
@@ -2671,7 +2676,7 @@ function fatigueLoads(now = Date.now()) {
     const ageH = (now - ev.at) / 3600000;
     if (ageH < 0 || ageH > 240) continue;
     for (const [list, w] of [[ev.m.p, 1], [ev.m.s, 0.5]]) {
-      for (const r of list) loads[r] += w * Math.exp(-ageH / (RECOVERY_H[r] ?? 30));
+      for (const r of list) loads[r] += w * rpeFactor(ev.rpe) * Math.exp(-ageH / (RECOVERY_H[r] ?? 30));
     }
   }
   return loads;
@@ -3690,9 +3695,11 @@ function sessionView() {
         return `<div class="set-row ${x.warm ? 'is-warm' : ''}">${cardio ? `<span class="set-no num">${no}</span>`
           : `<button type="button" class="set-no num press" data-action="session-warm" data-i="${i}" data-j="${j}" aria-pressed="${Boolean(x.warm)}" aria-label="${x.warm ? 'Warm-up set: tap to count it as a working set' : `Set ${no}: tap to mark as warm-up`}">${no}</button>`}
           <span class="set-val num">${esc(setText(e, x))}${x.warm ? ' <small>warm-up</small>' : ''}</span>
-          <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>`;
+          ${x.rpe && !x.warm ? `<button type="button" class="rpe-tag r${x.rpe} press" data-action="session-rpe" data-i="${i}" data-j="${j}" data-v="0" aria-label="Effort: ${rpeLabel(x.rpe)}. Tap to clear">${rpeLabel(x.rpe)}</button>` : ''}
+          <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>${
+  !cardio && !x.warm && !x.rpe && j === sets.length - 1 && Date.now() - (x.at ?? 0) < 15 * 60000 ? `<div class="rpe-row" role="group" aria-label="How hard was set ${no}?"><span>How hard?</span>${RPE_OPTS.map(([v, l]) => `<button type="button" class="rpe-opt r${v} press" data-action="session-rpe" data-i="${i}" data-j="${j}" data-v="${v}">${l}</button>`).join('')}</div>` : ''}`;
       }).join('')}
-      </div>${!cardio && sets.length === 1 && !sets[0].warm ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
+      </div>${!cardio && sets.length === 1 && !sets[0].warm && sets[0].rpe ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
       ${(() => { const p = progressionFor(e, s.id, work.length); return p ? `<button type="button" class="prog-chip press ${p.up ? 'up' : p.down ? 'down' : 'stay'}" data-action="use-set" data-i="${i}" data-kg="${p.kg}" data-reps="${p.reps}">${icon(p.up ? 'up' : p.down ? 'down' : 'check', 14, 2.4)}<b>${esc(p.text)}</b><span>${esc(p.why)}</span></button>` : ''; })()}
       <div class="log-row ${cardio ? 'cardio' : ''}">
         ${cardio ? '' : `<div class="num-field">
@@ -4173,6 +4180,20 @@ function logSet(i) {
   supersetNext(s.exercises, i);
 }
 
+/** Rate how hard a set felt (v = 0 clears it). Optional, one tap, never blocks logging. */
+function setRpe(i, j, v) {
+  const s = activeSession();
+  const st = s?.exercises?.[i] && exSets(s.exercises[i])[j];
+  if (!st) return;
+  const exercises = s.exercises.map((x, k) => (k === i ? { ...x, sets: exSets(x).map((y, n) => {
+    if (n !== j) return y;
+    const { rpe, ...rest } = y;
+    return v ? { ...rest, rpe: v } : rest;
+  }) } : x));
+  write(store.update('workouts', s.id, { exercises }));
+  if (navigator.vibrate) navigator.vibrate(6);
+}
+
 /** How much to add: dumbbells 2 kg, big leg lifts 5 kg, everything else 2.5 kg. */
 function progressionStep(e) {
   const eq = equipmentOf(e.name);
@@ -4195,6 +4216,9 @@ function progressionFor(e, sid, j) {
   const plan = e.target ? repsPerSet({ sets: e.target.sets, reps: e.target.reps, repsList: e.target.repsList }) : null;
   const inc = progressionStep(e);
   const reps = plan?.[j] ?? ref.reps;
+  // A set rated Max last time: hold the weight until it feels lighter.
+  const maxed = plan ? sets.some((x) => x.rpe >= 10) : ref.rpe >= 10;
+  if (maxed) return { up: false, kg: ref.kg, reps, text: `Stay at ${fmtKg(ref.kg)} kg`, why: 'last time was max effort' };
   if (plan) {
     const hit = sets.length >= plan.length && plan.every((r, k) => (sets[k]?.reps ?? 0) >= r);
     return hit
@@ -4835,6 +4859,7 @@ const ACTIONS = {
   'session-timed': (el) => toggleTimed(Number(el.dataset.i)),
   'session-link': (el) => toggleLink(Number(el.dataset.i)),
   'session-timer': (el) => toggleTimer(Number(el.dataset.i)),
+  'session-rpe': (el) => setRpe(Number(el.dataset.i), Number(el.dataset.j), Number(el.dataset.v)),
   'session-del-set': (el) => {
     const s = activeSession();
     if (!s) return;
