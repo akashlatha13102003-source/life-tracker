@@ -1749,6 +1749,58 @@ function routineForWorkout(w) {
     ?? null;
 }
 
+/** A workout's exercises as routine exercises: same order, sets, and reps for each set. */
+function routineExercisesFrom(w) {
+  return (w.exercises ?? []).map((e) => {
+    const reps = exSets(e).filter((x) => x.reps > 0).map((x) => Math.min(100, Math.max(1, Math.round(x.reps))));
+    if (!reps.length) return null;
+    const same = reps.every((r) => r === reps[0]);
+    return { name: e.name, muscle: e.muscle, sets: Math.min(10, reps.length), reps: reps[0], ...(same ? {} : { repsList: reps.slice(0, 10) }) };
+  }).filter(Boolean);
+}
+
+/** From History: save any past workout as a routine (or reuse the one it already belongs to), optionally on a weekday. */
+function saveWorkoutAsRoutine(wid) {
+  const w = data().workouts.find((x) => x.id === wid);
+  if (!w) return;
+  const exercises = routineExercisesFrom(w);
+  if (!exercises.length) { toast('That workout has no sets to copy', true); return; }
+  const linked = routineForWorkout(w);
+  const days = planDays();
+  const onDays = linked ? days.map((x, i) => (x === linked.id ? DAY_NAMES[i].slice(0, 3) : null)).filter(Boolean) : [];
+  const dayPick = `<div class="day-pick">${['', ...DAY_NAMES].map((d, i) => `<label><input type="radio" name="day" value="${i - 1}" ${i === 0 ? 'checked' : ''}><span>${d ? d.slice(0, 3) : 'None'}</span></label>`).join('')}</div>`;
+  openSheet(linked ? 'Already a routine' : 'Save as routine', `
+    ${linked
+    ? `<section class="card plan-sync"><div class="eyebrow" style="color:var(--water)">${icon('check', 13, 2.6)} Saved as a routine</div>
+        <div class="row-title">${esc(linked.name)}</div>
+        <div class="row-sub">${onDays.length ? `On your plan every ${esc(onDays.join(', '))}` : 'Not on your weekly plan yet'}</div></section>
+       <p class="muted small" style="margin:14px 0 8px">Put it on a day of your weekly plan:</p>`
+    : `${field('Routine name', `<input name="name" maxlength="40" value="${esc(workoutLabel(w).slice(0, 40))}">`)}
+       <p class="muted small" style="margin:4px 0 12px">${esc(exercises.map((e) => `${e.name} ${e.sets}×${repsText(e)}`).join(' · '))}</p>
+       <span class="label">Every week on</span>`}
+    ${dayPick}
+    <p class="faint small" style="margin-top:8px">Picking a day replaces whatever is planned on it.</p>
+  `, (form, f) => {
+    const di = Number(f.get('day'));
+    const next = planDays();
+    if (linked) {
+      if (!(di >= 0)) return true;
+      next[di] = linked.id;
+      write(store.saveSettings({ plan: { days: next } }), `${linked.name} is now your ${DAY_NAMES[di]} routine`);
+      return true;
+    }
+    let name = clean(f.get('name'), 40) || workoutLabel(w);
+    if (sortedRoutines().some((r) => r.name === name)) name = `${name} (${fmtDate(w.at)})`.slice(0, 40);
+    const id = makeId();
+    write(store.set('routines', id, { name, exercises, createdAt: Date.now(), fromWorkout: w.id }));
+    if (di >= 0) {
+      next[di] = id;
+      write(store.saveSettings({ plan: { days: next } }), `${name} saved · every ${DAY_NAMES[di]}`);
+    } else toast(`${name} saved to your routines`);
+    return true;
+  }, linked ? 'Done' : 'Save', 'var(--water)');
+}
+
 /** Turns a finished workout into a routine (same exercises, sets and reps per set) and puts it on weekday i. */
 function planFromWorkout(i, wid, btn) {
   const w = data().workouts.find((x) => x.id === wid);
@@ -1762,12 +1814,7 @@ function planFromWorkout(i, wid, btn) {
     closeSheet();
     return;
   }
-  const exercises = (w.exercises ?? []).map((e) => {
-    const reps = exSets(e).filter((x) => x.reps > 0).map((x) => Math.min(100, Math.max(1, Math.round(x.reps))));
-    if (!reps.length) return null;
-    const same = reps.every((r) => r === reps[0]);
-    return { name: e.name, muscle: e.muscle, sets: Math.min(10, reps.length), reps: reps[0], ...(same ? {} : { repsList: reps.slice(0, 10) }) };
-  }).filter(Boolean);
+  const exercises = routineExercisesFrom(w);
   if (!exercises.length) { toast('That workout has no sets to copy', true); return; }
   let name = workoutLabel(w).slice(0, 34);
   if (sortedRoutines().some((r) => r.name === name)) name = `${name} (${DAY_NAMES[i].slice(0, 3)})`;
@@ -3858,7 +3905,8 @@ function workoutDetail(id) {
       <section class="card">${exSets(e).map((x, j) => `<div class="kv"><span>Set ${j + 1}</span><span class="num">${esc(setText(e, x))}</span></div>`).join('')}</section>`).join('')}
     ${w.steps ? `<span class="label">Steps</span><section class="card"><div class="kv"><span>Steps</span><span class="num">${w.steps.toLocaleString('en-IN')}</span></div></section>` : ''}
     ${w.notes ? `<span class="label">Notes</span><section class="card muted">${esc(w.notes)}</section>` : ''}
-    <button type="button" class="btn ghost press" style="margin-top:20px" data-action="workout-edit" data-id="${esc(w.id)}">${icon('edit', 18)}Edit workout</button>
+    ${isGym && routineExercisesFrom(w).length ? `<button type="button" class="btn tint press" style="--c:var(--water);margin-top:20px" data-action="workout-to-routine" data-id="${esc(w.id)}">${icon('calendar', 18, 2.2)}${routineForWorkout(w) ? `Routine: ${esc(routineForWorkout(w).name)}` : 'Save as routine'}</button>` : ''}
+    <button type="button" class="btn ghost press" style="margin-top:${isGym ? 10 : 20}px" data-action="workout-edit" data-id="${esc(w.id)}">${icon('edit', 18)}Edit workout</button>
     <button type="button" class="btn danger press" style="margin-top:10px" data-action="delete" data-col="workouts" data-id="${esc(w.id)}">${icon('trash', 18)}Delete workout</button>
   `);
 }
@@ -4251,6 +4299,7 @@ const ACTIONS = {
   },
   'workout-open': (el) => workoutDetail(el.dataset.id),
   'workout-edit': (el) => workoutEditor(el.dataset.id),
+  'workout-to-routine': (el) => saveWorkoutAsRoutine(el.dataset.id),
   'backfill': () => workoutEditor(null),
   'ed-add-set': (el) => {
     const e = editDraft?.exercises[Number(el.dataset.i)];

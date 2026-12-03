@@ -1568,6 +1568,12 @@ body.in-chat .frame { padding-bottom: calc(env(safe-area-inset-bottom) + 96px); 
 .members-lead { display: flex; align-items: center; gap: 6px; margin: 0 2px 12px; }
 .members { gap: 10px; }
 .plan-sync { display: flex; flex-direction: column; gap: 4px; }
+.day-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.day-pick label { position: relative; }
+.day-pick input { position: absolute; opacity: 0; pointer-events: none; }
+.day-pick span { display: block; padding: 10px 0; text-align: center; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: 14px; font-weight: 600; color: var(--text-2); }
+.day-pick input:checked + span { color: var(--water); border-color: color-mix(in srgb, var(--water) 60%, transparent); background: color-mix(in srgb, var(--water) 14%, transparent); }
+.day-pick input:focus-visible + span { outline: 2px solid var(--water); outline-offset: 2px; }
 .plan-sync .eyebrow { display: flex; align-items: center; gap: 5px; }
 .plan-synced { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--text-2); font-size: 14px; font-weight: 600; }
 .routine-wrap { position: relative; }
