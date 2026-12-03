@@ -16,9 +16,13 @@ const page = await context.newPage();
 page.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
 
-/** A second page whose clock is fixed at `time` (for things that only show on some weekdays). Close it when done. */
+/**
+ * A page whose clock is fixed at `time` (for things that only show on some weekdays). It gets its own
+ * browser context, because a fixed clock applies to every page in a context. Close it with closeDated(p).
+ */
 async function datedPage(time) {
-  const p = await context.newPage();
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
+  const p = await ctx.newPage();
   p.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
   p.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
   await p.clock.setFixedTime(time);
@@ -216,7 +220,7 @@ await check('Weekly review on Monday: plan done, PR, short muscles, sleep; hides
     await p.clock.setFixedTime(mon + 3 * DAY); // Thursday: no review
     await seed(data, '#today', p);
     expect(await p.locator('.review-card').count() === 0, 'not shown on Thursday');
-  } finally { await p.close(); }
+  } finally { await p.context().close(); }
 });
 
 // ---------------------------------------------------------------- "This week" strip
@@ -232,7 +236,18 @@ await check('This week strip: done of planned, week streak, next session', async
     expect(/This week 1 of 2/.test(text), `done of planned: ${text}`);
     expect(/Streak 2 weeks/.test(text), `week streak: ${text}`);
     expect(/Next · Tomorrow Legs/.test(text), `next session: ${text}`);
-  } finally { await p.close(); }
+  } finally { await p.context().close(); }
+});
+
+// ---------------------------------------------------------------- body weight trend
+await check('Weight: 7-day average line and "−0.4 kg this week"', async () => {
+  const kgs = [[11, 80.0], [9, 80.2], [3, 79.8], [1, 79.6]];
+  await seed({ weights: kgs.map(([d, kg], i) => ({ id: `k${i}`, at: now - d * DAY, kg })), settings: { weightGoal: 75 } });
+  const tile = (await page.locator('.metric[data-action="weight-open"]').innerText()).replace(/\s+/g, ' ');
+  expect(/−0\.4 kg this week/.test(tile), `Today tile: ${tile}`);
+  await page.evaluate(() => { location.hash = '#train'; }); await sleep(800);
+  expect(await page.locator('.pchart.lc .pavg').count() >= 1, 'average line drawn on the Body weight chart');
+  expect(/−0\.4 kg this week/.test(await page.locator('.bw-chips').innerText()), 'weekly change chip on the card');
 });
 
 // ---------------------------------------------------------------- no app errors along the way

@@ -482,11 +482,18 @@ function todayView() {
   const st = streak(finished);
   const dateLabel = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 
-  const metric = (tab, label, iconName, color, frac, value, of) => `
+  const wkChange = weightWeekChange();
+  const trendLine = wkChange ? (() => {
+    const dir = towardGoal(wkChange.from, wkChange.to);
+    const c = wkChange.diff === 0 || dir === null ? 'var(--text-2)' : dir ? 'var(--good)' : '#ff7b7b';
+    return `<div class="metric-trend num" style="--s:${c}">${esc(weekChangeText(wkChange))}</div>`;
+  })() : '';
+  const metric = (tab, label, iconName, color, frac, value, of, extra = '') => `
     <button class="metric press" ${tab === 'weight' ? 'data-action="weight-open"' : `data-tab="${tab}"`} style="--c:${color}" aria-label="${esc(label)}: ${esc(value)} ${esc(of)}">
       <div class="ring">${dial(frac, color, { size: 58, stroke: 6, gradient: false, id: tab })}<div class="ring-icon">${icon(iconName, 18)}</div></div>
       <div class="metric-value num">${esc(value)}</div>
       <div class="metric-of">${esc(of)}</div>
+      ${extra}
       <div class="metric-label">${esc(label)}</div>
     </button>`;
 
@@ -511,7 +518,7 @@ function todayView() {
       <div class="metrics">
         ${metric('train', 'Train', 'train', 'var(--train)', trainP, `${minsToday}`, `of ${s.trainGoal} min`)}
         ${viewing ? '' : metric('money', overToday ? 'Over' : 'Spent', 'money', overToday ? 'var(--critical)' : 'var(--money)', clamp01(spentToday / allowance), shortRupees(spentToday), `of ${shortRupees(allowance)}/day`)}
-        ${metric('weight', wt.label, 'scale', wt.ok ? 'var(--good)' : 'var(--goal)', wt.ring, wt.value, wt.of)}
+        ${metric('weight', wt.label, 'scale', wt.ok ? 'var(--good)' : 'var(--goal)', wt.ring, wt.value, wt.of, trendLine)}
       </div>
 
       ${viewing ? '' : `<div class="quick">
@@ -1230,7 +1237,7 @@ const shortKg = (v) => (v >= 10000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, ''
  * One series plotted against real dates (entries can be days apart), with an optional
  * dashed goal line. pts: [{ at, v }] oldest first.
  */
-function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compact = false, id = 'lc' } = {}) {
+function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compact = false, id = 'lc', avg = false } = {}) {
   if (pts.length < 2) {
     return `<div class="pchart-empty">${icon('up', 22, 1.6)}<span>${pts.length ? 'Log one more entry to see your trend line.' : 'No entries yet.'}</span></div>`;
   }
@@ -1249,6 +1256,9 @@ function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compa
   for (let v = lo; v <= hi + 1e-9; v += step) ticks.push(Math.round(v * 100) / 100);
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
   const area = `${line} L${x(t1).toFixed(1)},${H - B} L${x(t0).toFixed(1)},${H - B} Z`;
+  // 7-day average: each point is the mean of the entries in the 7 days up to it (smooths water and food swings).
+  const avgPts = avg && pts.length >= 3 ? rollingAvg(pts) : null;
+  const avgLine = avgPts ? avgPts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ') : '';
   const fmtD = (t) => new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
   const many = pts.length > 30;
   const gid = `lcfill-${id}`;
@@ -1263,13 +1273,22 @@ function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compa
       <path d="${area}" fill="url(#${gid})"/>
       ${hasGoal ? `<line class="pgoal" x1="${L}" x2="${W - R}" y1="${y(goal).toFixed(1)}" y2="${y(goal).toFixed(1)}"/>
         <text class="pgoal-label" x="${W - R}" y="${(y(goal) - 5).toFixed(1)}" text-anchor="end">Goal ${fmtKg(goal)} ${esc(unit)}</text>` : ''}
-      <path class="pline" d="${line}"/>
+      <path class="pline${avgPts ? ' raw' : ''}" d="${line}"/>
+      ${avgPts ? `<path class="pavg" d="${avgLine}"/>` : ''}
       ${pts.map((p, i) => `<circle class="pdot ${i === pts.length - 1 ? 'last' : ''}" cx="${x(p.at).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${i === pts.length - 1 ? 5 : many ? 2 : 3.5}"/>`).join('')}
       ${pts.map((p) => `<circle class="pt-hit" tabindex="0" cx="${x(p.at).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${many ? 8 : 14}"
-        data-tip="${esc(`${fmtKg(p.v)} ${unit}`)}" data-sub="${esc(fmtDay(p.at))}"/>`).join('')}
+        data-tip="${esc(`${fmtKg(p.v)} ${unit}`)}" data-sub="${esc(`${fmtDay(p.at)}${avgPts ? ` · 7-day avg ${fmtKg(Math.round(avgPts[pts.indexOf(p)].v * 10) / 10)}` : ''}`)}"/>`).join('')}
     </svg>
+    ${avgPts ? `<div class="pavg-key"><span><i class="k-avg"></i>7-day average</span><span><i class="k-raw"></i>Weigh-ins</span></div>` : ''}
     <div class="tip" hidden><strong></strong><span></span></div>
   </div>`;
+}
+/** For each point, the average of all points in the 7 days up to and including it. */
+function rollingAvg(pts, days = 7) {
+  return pts.map((p) => {
+    const win = pts.filter((q) => q.at <= p.at && q.at > p.at - days * 86400000);
+    return { at: p.at, v: sum(win, (q) => q.v) / win.length };
+  });
 }
 
 /* ---------- Body weight ---------- */
@@ -1297,6 +1316,21 @@ function weightChange(from, to, suffix = '') {
   const meaning = dir === null ? '' : dir ? ' (toward goal)' : ' (away from goal)';
   return `<span class="status" style="--s:${color}">${icon(d > 0 ? 'up' : d < 0 ? 'down' : 'minus', 14, 2.4)}${esc(text)}<span class="sr-only">${meaning}</span></span>`;
 }
+
+/**
+ * Change in your 7-day average weight: the last 7 days vs the 7 days before.
+ * { from, to, diff } or null when either week has no weigh-in.
+ */
+function weightWeekChange(now = Date.now()) {
+  const W = 7 * 86400000;
+  const inWin = (a, b) => (data().weights ?? []).filter((w) => w.at > a && w.at <= b).map((w) => w.kg);
+  const cur = inWin(now - W, now); const prev = inWin(now - 2 * W, now - W);
+  if (!cur.length || !prev.length) return null;
+  const from = sum(prev, (v) => v) / prev.length; const to = sum(cur, (v) => v) / cur.length;
+  return { from, to, diff: Math.round((to - from) * 10) / 10 };
+}
+/** Short text like "−0.4 kg this week" (avg vs the week before). */
+const weekChangeText = (c) => (c.diff === 0 ? 'Same as last week' : `${c.diff > 0 ? '+' : '−'}${fmtKg(Math.abs(c.diff))} kg this week`);
 
 /* Maintenance range: daily weight swings of 0.5–1 kg are normal (water, food), so being within
    ± band of the goal counts as "on target". */
@@ -1349,13 +1383,14 @@ function weightCard() {
         <div><div class="bw-num num">${fmtKg(last.kg)}<small> kg</small></div>
           <div class="row-sub">${esc(isToday(last.at) ? 'Today' : fmtDay(last.at))}</div></div>
         <div class="bw-chips">
+          ${weightWeekChange() ? weightChange(weightWeekChange().from, weightWeekChange().to, ' this week') : ''}
           ${monthAgo && monthAgo !== last ? weightChange(monthAgo.kg, last.kg, ' in 30 days') : ''}
           ${goal ? (inWeightRange(last.kg)
             ? `<span class="status" style="--s:var(--good)">${icon('check', 14, 2.4)}In range</span>${weightStatus().streakText ? `<span class="faint small">${esc(weightStatus().streakText.replace('In your weight range for ', 'for '))}</span>` : ''}`
             : `<span class="faint small num">${fmtKg(Math.round((Math.abs(last.kg - goal) - weightBand()) * 10) / 10)} kg outside your range</span>`) : ''}
         </div>
       </div>
-      ${lineChart(recent.length >= 2 ? recent.map((w) => ({ at: w.at, v: w.kg })) : list.slice(-2).map((w) => ({ at: w.at, v: w.kg })), { goal, compact: true, id: 'card' })}`
+      ${lineChart(recent.length >= 2 ? recent.map((w) => ({ at: w.at, v: w.kg })) : list.slice(-2).map((w) => ({ at: w.at, v: w.kg })), { goal, compact: true, id: 'card', avg: true })}`
     : emptyState('scale', 'Log your weight to see your trend and a goal line.')}
     <button class="btn ghost press" style="margin-top:12px" data-action="weight-add">${icon('plus', 18, 2.4)}Log weight</button>
   </section>`;
@@ -1375,7 +1410,8 @@ function weightSheet() {
     </div>
     <section class="card" style="margin-top:12px">
       <div class="card-head"><div class="card-title">Trend</div><div class="card-sub">${goal ? 'Dashed line = goal' : 'All entries'}</div></div>
-      ${lineChart(list.map((w) => ({ at: w.at, v: w.kg })), { goal, id: 'sheet' })}
+      ${lineChart(list.map((w) => ({ at: w.at, v: w.kg })), { goal, id: 'sheet', avg: true })}
+      ${weightWeekChange() ? `<p class="small muted wk-note">7-day average: ${weightChange(weightWeekChange().from, weightWeekChange().to, ' this week')}</p>` : ''}
     </section>
     <div class="field-row" style="margin-top:12px">
       <button type="button" class="btn tint press" style="--c:var(--goal)" data-action="weight-add">${icon('plus', 18, 2.4)}Log weight</button>
