@@ -300,7 +300,10 @@ function toast(msg, isError = false, undo = null) {
   if (!el) return;
   el.innerHTML = isError ? icon('alert', 18) : icon('check', 18, 2.4);
   el.querySelector('svg').style.color = isError ? 'var(--critical)' : 'var(--good)';
-  el.append(document.createTextNode(msg));
+  const text = document.createElement('span');
+  text.className = 'toast-msg';
+  text.textContent = msg;
+  el.append(text);
   el.classList.toggle('has-action', Boolean(undo));
   if (undo) {
     const btn = document.createElement('button');
