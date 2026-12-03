@@ -198,7 +198,8 @@ const workSets = (e) => exSets(e).filter((x) => !x.warm);
 const noLoad = (e) => isCardio(e) || isTimed(e);
 const fmtSecs = (n) => (n >= 60 ? `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, '0')} min` : `${Math.round(n)} s`);
 const exVolume = (e) => (noLoad(e) ? 0 : sum(workSets(e), (s) => (s.kg || 0) * (s.reps || 0)));
-const workoutSets = (w) => sum(w.exercises ?? [], (e) => exSets(e).length);
+/** Working sets (warm-ups aren't counted, same as volume and PRs). */
+const workoutSets = (w) => sum(w.exercises ?? [], (e) => workSets(e).length);
 const workoutVolume = (w) => sum(w.exercises ?? [], exVolume);
 const normName = (n) => clean(n).toLowerCase();
 const titleCase = (n) => clean(n).toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -296,8 +297,37 @@ const data = () => viewing?.data ?? store.data;
 const settings = () => ({ trainGoal: 45, ...data().settings });
 const write = (promise, okMessage) => {
   if (okMessage) toast(okMessage);
-  Promise.resolve(promise).catch((err) => toast(`Couldn't save: ${err?.message ?? err}`, true));
+  Promise.resolve(promise).catch((err) => { logProblem('Saving', err); toast(`Couldn't save: ${err?.message ?? err}`, true); });
 };
+
+/* ---------- Problems log: the last things that went wrong on this phone (shown in Settings) ---------- */
+const PROBLEM_KEY = 'lt-problems';
+function problems() { try { const l = JSON.parse(localStorage.getItem(PROBLEM_KEY)); return Array.isArray(l) ? l : []; } catch { return []; } }
+function logProblem(where, err) {
+  const msg = String(err?.message ?? err ?? 'Unknown problem').slice(0, 300);
+  if (/ResizeObserver|Script error\.?$/i.test(msg)) return; // harmless browser noise
+  try {
+    const list = problems();
+    if (list[0] && list[0].where === where && list[0].msg === msg && Date.now() - list[0].at < 60000) list[0].n = (list[0].n ?? 1) + 1;
+    else list.unshift({ at: Date.now(), where, msg });
+    localStorage.setItem(PROBLEM_KEY, JSON.stringify(list.slice(0, 30)));
+  } catch { /* storage blocked */ }
+}
+window.addEventListener('error', (e) => logProblem('App', e.error ?? e.message));
+window.addEventListener('unhandledrejection', (e) => logProblem('App', e.reason));
+window.addEventListener('lt-problem', (e) => logProblem(e.detail?.where ?? 'Sync', e.detail?.err));
+
+function problemsCard() {
+  const list = problems();
+  return `<span class="label">Problems log</span>
+    <section class="card problems">${list.length ? `${list.slice(0, 6).map((p) => `<div class="problem-row">
+        <div class="row-main"><div class="row-title">${esc(p.where)}${p.n > 1 ? ` <span class="faint">×${p.n}</span>` : ''}</div><div class="row-sub">${esc(p.msg)}</div></div>
+        <span class="faint small">${esc(fmtAgo(p.at))}</span></div>`).join('')}
+      <div class="problems-actions">
+        <button type="button" class="text-btn" data-action="problems-copy">${icon('copy', 15)} Copy for help</button>
+        <button type="button" class="text-btn" data-action="problems-clear">Clear</button>
+      </div>` : `<div class="muted small">${icon('check', 15, 2.4)} No problems recorded on this phone.</div>`}</section>`;
+}
 
 /* ================= Small UI pieces ================= */
 
@@ -1329,9 +1359,10 @@ function workoutEditor(id) {
     notes: w?.notes ?? '',
     muscles: w?.muscles ?? [],
     exercises: (w?.exercises ?? []).map((e) => ({
+      ...e, // keeps seconds mode, superset link and the routine plan
       name: e.name,
       muscle: e.muscle ?? guessMuscle(e.name) ?? 'Chest',
-      sets: exSets(e).map((s) => ({ kg: s.kg || 0, reps: s.reps || 0, ...(s.at ? { at: s.at } : {}) })),
+      sets: exSets(e).map((s) => ({ kg: s.kg || 0, reps: s.reps || 0, ...(s.at ? { at: s.at } : {}), ...(s.warm ? { warm: true } : {}) })),
     })),
   };
   openSheet(w ? 'Edit workout' : 'Log past workout', editorBody(), () => saveEditor(), 'Save', 'var(--train)');
@@ -1347,17 +1378,22 @@ function editorBody() {
     </div>
     ${d.exercises.map((e, i) => {
       const cardio = e.muscle === 'Cardio';
+      const timed = isTimed(e);
+      const unit = cardio ? 'min' : timed ? 'sec' : 'reps';
+      let no = 0;
       return `<section class="card ex-card ed-ex">
       <div class="ex-head">
-        <div class="row-main"><div class="row-title">${esc(e.name)}</div><div class="row-sub">${esc(e.muscle)} · ${plural(e.sets.length, 'set')}</div></div>
+        <div class="row-main"><div class="row-title">${esc(e.name)}</div><div class="row-sub">${esc(e.muscle)} · ${plural(e.sets.filter((x) => !x.warm).length, 'set')}${e.sets.some((x) => x.warm) ? ` + ${plural(e.sets.filter((x) => x.warm).length, 'warm-up')}` : ''}</div></div>
+        ${cardio ? '' : `<button type="button" class="x-btn press timed-toggle" data-action="ed-timed" data-i="${i}" aria-pressed="${timed}" aria-label="${timed ? 'Log reps instead of seconds' : 'Log seconds instead of reps'} for ${esc(e.name)}">${icon('clock', 17)}</button>`}
         <button type="button" class="x-btn press" data-action="ed-del-ex" data-i="${i}" aria-label="Remove ${esc(e.name)}">${icon('trash', 17)}</button>
       </div>
-      ${e.sets.map((s, j) => `<div class="ed-set">
-        <span class="set-no num">${j + 1}</span>
-        ${cardio ? '' : `<input class="num" data-ed-set="${i}:${j}:kg" inputmode="decimal" value="${esc(fmtKg(s.kg))}" aria-label="Set ${j + 1} weight in kg"><span class="faint small">kg ×</span>`}
-        <input class="num" data-ed-set="${i}:${j}:reps" inputmode="numeric" value="${esc(s.reps)}" aria-label="Set ${j + 1} ${cardio ? 'minutes' : 'reps'}"><span class="faint small">${cardio ? 'min' : 'reps'}</span>
-        <button type="button" class="x-btn press" data-action="ed-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${j + 1}">${icon('x', 16)}</button>
-      </div>`).join('')}
+      ${e.sets.map((s, j) => { const label = s.warm ? 'W' : String(++no); return `<div class="ed-set ${s.warm ? 'is-warm' : ''}">
+        ${cardio ? `<span class="set-no num">${label}</span>` : `<button type="button" class="set-no num press" data-action="ed-warm" data-i="${i}" data-j="${j}" aria-pressed="${Boolean(s.warm)}" aria-label="${s.warm ? 'Warm-up set: tap to count it' : `Set ${label}: tap to mark as warm-up`}">${label}</button>`}
+        ${cardio ? '' : `<input class="num" data-ed-set="${i}:${j}:kg" inputmode="decimal" value="${esc(fmtKg(s.kg))}" aria-label="Set ${label} weight in kg"><span class="faint small">kg ${timed ? '·' : '×'}</span>`}
+        <input class="num" data-ed-set="${i}:${j}:reps" inputmode="numeric" value="${esc(s.reps)}" aria-label="Set ${label} ${unit}"><span class="faint small">${unit}</span>
+        <button type="button" class="x-btn press" data-action="ed-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${label}">${icon('x', 16)}</button>
+      </div>`; }).join('')}
+      ${!cardio && e.sets.length ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}
       <button type="button" class="text-btn ed-add-set" data-action="ed-add-set" data-i="${i}">${icon('plus', 15, 2.4)} Add set</button>
     </section>`;
     }).join('')}
@@ -1384,11 +1420,11 @@ function saveEditor() {
   const minutes = Math.round(num(d.minutes));
   if (!(minutes >= 1 && minutes <= 600)) { toast('Duration: 1 to 600 minutes', true); return false; }
   const exercises = d.exercises
-    .map((e) => ({ ...e, sets: e.sets.filter((s) => s.reps > 0).map((s) => ({ kg: e.muscle === 'Cardio' ? 0 : Math.max(0, Math.min(1000, s.kg)), reps: s.reps, at: s.at ?? d.at })) }))
+    .map((e) => ({ ...e, sets: e.sets.filter((s) => s.reps > 0).map((s) => ({ kg: e.muscle === 'Cardio' ? 0 : Math.max(0, Math.min(1000, s.kg)), reps: s.reps, at: s.at ?? d.at, ...(s.warm ? { warm: true } : {}) })) }))
     .filter((e) => e.sets.length);
   if (!exercises.length) { toast('Add at least one set with reps', true); return false; }
   const muscles = [...new Set(exercises.map((e) => e.muscle))];
-  const totalSets = sum(exercises, (e) => e.sets.length);
+  const totalSets = sum(exercises, (e) => e.sets.filter((x) => !x.warm).length);
   const values = {
     at: d.at, minutes, exercises, muscles, notes: clean(d.notes, 500),
     intensity: totalSets >= 18 ? 'Hard' : totalSets >= 9 ? 'Medium' : 'Easy',
@@ -4062,7 +4098,7 @@ function finishSession() {
   const prevBest = bestLifts(s.id);
   const prs = exercises.filter((e) => !noLoad(e) && workSets(e).length && prevBest[normName(e.name)] !== undefined
     && Math.max(...workSets(e).map((x) => x.kg || 0)) > prevBest[normName(e.name)]);
-  const totalSets = sum(exercises, (e) => exSets(e).length);
+  const totalSets = sum(exercises, (e) => workSets(e).length);
   const finished = { ...s, exercises, minutes };
   write(store.update('workouts', s.id, {
     status: 'done', endedAt: Date.now(), minutes, exercises,
@@ -4421,6 +4457,8 @@ function settingsSheet() {
       ${viewing ? '' : `<button type="button" class="btn ghost press" data-action="import">${icon('up', 18)}Restore from a backup</button>`}
       ${store.mode === 'cloud' ? `<button type="button" class="btn danger press" data-action="signout">${icon('logout', 18)}Sign out</button>` : ''}
     </div>
+    ${problemsCard()}
+    ${viewing ? '' : `<button type="button" class="text-btn danger delete-account" data-action="account-delete">${icon('trash', 15)} Delete my account</button>`}
   `, (form, f) => {
     const budget = Math.round(num(f.get('budget')));
     const trainGoal = Math.round(num(f.get('trainGoal')));
@@ -4499,6 +4537,41 @@ function importBackup() {
     }
   });
   input.click();
+}
+
+/** Deletes everything: your data, your login and your WHOOP link. Asks twice, then for your password. */
+async function deleteAccount() {
+  if (viewing) return;
+  const ok = await askConfirm({
+    title: 'Delete your account?',
+    message: 'All your workouts, money, sleep, weight, goals and plans are deleted for good, and you’re signed out. Download a backup first if you might want them later.',
+    yes: 'Continue',
+  });
+  if (!ok) return;
+  openSheet('Delete account', `
+    <p class="muted small" style="margin:0 0 12px">Enter your password to confirm. This can’t be undone.</p>
+    <label class="field pw-field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit" class="btn danger press" style="margin-top:6px">${icon('trash', 18)}Delete everything</button>
+  `, (form, f) => {
+    const password = String(f.get('password') ?? '');
+    if (!password) { toast('Enter your password', true); return false; }
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    btn.textContent = 'Deleting…';
+    store.deleteAccount(password, async () => {
+      if (settings().whoop?.connected) { try { await whoopCall('/disconnect'); } catch { /* the WHOOP login is removed with the account anyway */ } }
+    }).then(() => {
+      closeSheet();
+      toast('Your account and data are deleted');
+    }).catch((err) => {
+      btn.disabled = false;
+      btn.textContent = 'Delete everything';
+      const code = err?.code ?? '';
+      if (/wrong-password|invalid-credential|invalid-login/.test(code)) toast('Wrong password', true);
+      else { logProblem('Delete account', err); toast(`Couldn’t delete: ${err?.message ?? err}`, true); }
+    });
+    return false; // the sheet closes when deleting is done
+  }, '', 'var(--critical)');
 }
 
 /* ================= Events ================= */
@@ -4588,7 +4661,7 @@ const ACTIONS = {
   'session-discard': async () => {
     const s = activeSession();
     if (!s) return;
-    const n = workoutSets(s);
+    const n = sum(s.exercises ?? [], (e) => exSets(e).length);
     if (!(await askConfirm({ title: 'Discard this workout?', message: n ? `The ${plural(n, 'set')} you logged will be deleted.` : 'Nothing has been logged yet.', yes: 'Discard', no: 'Keep training' }))) return;
     if (!activeSession()) return;
     const saved = { ...s };
@@ -4606,6 +4679,8 @@ const ACTIONS = {
   'workout-edit': (el) => workoutEditor(el.dataset.id),
   'workout-to-routine': (el) => saveWorkoutAsRoutine(el.dataset.id),
   'backfill': () => workoutEditor(null),
+  'ed-warm': (el) => { const e = editDraft?.exercises[Number(el.dataset.i)]; const st = e?.sets[Number(el.dataset.j)]; if (!st) return; st.warm = !st.warm; rerenderEditor(); },
+  'ed-timed': (el) => { const e = editDraft?.exercises[Number(el.dataset.i)]; if (!e) return; e.timed = !isTimed(e); rerenderEditor(); },
   'ed-add-set': (el) => {
     const e = editDraft?.exercises[Number(el.dataset.i)];
     if (!e) return;
@@ -4791,6 +4866,12 @@ const ACTIONS = {
   },
   'export': () => exportBackup(),
   'import': () => importBackup(),
+  'account-delete': () => deleteAccount(),
+  'problems-copy': async () => {
+    const text = problems().map((p) => `${new Date(p.at).toLocaleString('en-IN')} · ${p.where}${p.n > 1 ? ` ×${p.n}` : ''}: ${p.msg}`).join('\n');
+    try { await navigator.clipboard.writeText(text); toast('Copied. Paste it to whoever is helping you'); } catch { toast('Couldn’t copy on this phone', true); }
+  },
+  'problems-clear': () => { try { localStorage.removeItem(PROBLEM_KEY); } catch { /* ignore */ } const card = document.querySelector('.problems'); if (card) card.innerHTML = `<div class="muted small">${icon('check', 15, 2.4)} No problems recorded on this phone.</div>`; },
   'signout': async () => { closeSheet(); exitMember(true); await store.signOut(); },
 };
 
@@ -5076,6 +5157,7 @@ async function syncWhoop(quiet = true) {
     await store.saveSettings({ whoop: { connected: true, lastSync: Date.now() } });
     if (!quiet) toast('WHOOP synced');
   } catch (err) {
+    logProblem('WHOOP sync', err);
     if (!quiet) toast(`WHOOP sync failed: ${err.message}`, true);
   } finally { whoopSyncing = false; }
 }

@@ -43,6 +43,12 @@ function localStore(onChange) {
     watchUser(cb) { cb(this.user); },
     async signIn() {}, async signUp() {}, async resetPassword() {}, async signOut() {},
     async idToken() { return 'preview-token'; },
+    async deleteAccount(password, before) {
+      if (password !== 'preview') throw Object.assign(new Error('Wrong password'), { code: 'auth/wrong-password' });
+      if (before) await before();
+      try { localStorage.removeItem(KEY); } catch { /* storage blocked */ }
+      setTimeout(() => location.reload(), 300);
+    },
     async add(col, obj) { data[col].push({ id: newId(), ...obj }); persist(); },
     async set(col, id, obj) { data[col] = data[col].filter((x) => x.id !== id); data[col].push({ id, ...obj }); persist(); },
     async update(col, id, patch) { const it = data[col].find((x) => x.id === id); if (it) Object.assign(it, patch); persist(); },
@@ -137,12 +143,12 @@ async function cloudStore(onChange) {
             unsubscribers.push(F.onSnapshot(col(name), (snap) => {
               data[name] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
               onChange();
-            }, (err) => console.error(name, err)));
+            }, (err) => { console.error(name, err); window.dispatchEvent(new CustomEvent('lt-problem', { detail: { where: `Syncing ${name}`, err } })); }));
           }
           unsubscribers.push(F.onSnapshot(userDoc(), (snap) => {
             data.settings = { ...DEFAULT_SETTINGS, ...(snap.data()?.settings ?? {}) };
             onChange();
-          }, (err) => console.error('settings', err)));
+          }, (err) => { console.error('settings', err); window.dispatchEvent(new CustomEvent('lt-problem', { detail: { where: 'Syncing settings', err } })); }));
         }
         cb(user);
       });
@@ -152,6 +158,24 @@ async function cloudStore(onChange) {
     signUp: (email, password) => A.createUserWithEmailAndPassword(auth, email, password),
     resetPassword: (email) => A.sendPasswordResetEmail(auth, email),
     signOut: () => A.signOut(auth),
+    // Deletes the signed-in account: checks the password, runs `before` (e.g. unlink WHOOP), removes all data, then the login.
+    async deleteAccount(password, before) {
+      const u = auth.currentUser;
+      if (!u) throw new Error('Not signed in');
+      await A.reauthenticateWithCredential(u, A.EmailAuthProvider.credential(u.email, password));
+      if (before) await before();
+      const me = u.uid;
+      for (const name of COLLECTIONS) {
+        const snap = await F.getDocs(F.collection(db, 'users', me, name));
+        for (let k = 0; k < snap.docs.length; k += 400) {
+          const batch = F.writeBatch(db);
+          snap.docs.slice(k, k + 400).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+      }
+      await F.deleteDoc(F.doc(db, 'users', me));
+      await A.deleteUser(u);
+    },
     // Proves to the WHOOP helper which member is asking.
     idToken: () => auth.currentUser?.getIdToken() ?? Promise.reject(new Error('Not signed in')),
 

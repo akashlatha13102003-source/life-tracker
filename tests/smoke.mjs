@@ -1,0 +1,169 @@
+// Life Tracker test robot. GitHub runs this after every publish (see .github/workflows/tests.yml).
+// It opens the app on a phone-sized screen in test mode (localhost = this browser only, never real data)
+// and clicks through the main features. Any failed check or app error fails the run.
+import { chromium } from 'playwright';
+
+const BASE = process.env.APP_URL ?? 'http://localhost:8765';
+const KEY = 'life-tracker-local-v1';
+const DAY = 864e5;
+const results = [];
+const appErrors = [];
+
+const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
+const page = await context.newPage();
+page.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
+page.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
+
+const sleep = (ms) => page.waitForTimeout(ms);
+async function check(name, fn) {
+  try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n')[0]]); }
+}
+function expect(cond, msg) { if (!cond) throw new Error(msg); }
+/** Puts sample data in the app (test mode) and opens a screen. */
+async function seed(data, hash = '#today') {
+  await page.goto(`${BASE}/`);
+  await page.evaluate(([k, d]) => { localStorage.clear(); localStorage.setItem(k, JSON.stringify(d)); }, [KEY, data]);
+  await page.goto(`${BASE}/?t=${Date.now()}${hash}`);
+  await page.waitForSelector('nav[aria-label="Sections"], .tabbar', { timeout: 15000 });
+  await sleep(600);
+}
+/** Runs an app action the way a tap on a button with data-action would. */
+async function act(action, dataset = {}) {
+  await page.evaluate(([a, ds]) => {
+    const b = document.createElement('button');
+    b.dataset.action = a;
+    Object.entries(ds).forEach(([k, v]) => { b.dataset[k] = v; });
+    b.style.display = 'none';
+    document.body.append(b); b.click(); b.remove();
+  }, [action, dataset]);
+  await sleep(500);
+}
+const now = Date.now();
+const ex = (name, muscle, sets, extra = {}) => ({ name, muscle, ...extra, sets: sets.map(([kg, reps, warm]) => ({ kg, reps, ...(warm ? { warm: true } : {}) })) });
+const done = (id, daysAgo, exercises, extra = {}) => ({ id, at: now - daysAgo * DAY, type: 'Gym', status: 'done', muscles: ['Chest'], minutes: 50, intensity: 'Medium', calories: 0, steps: 0, notes: '', exercises, ...extra });
+const live = (exercises) => ({ id: 'live', at: now - 600000, type: 'Gym', status: 'active', muscles: ['Chest'], minutes: 0, intensity: 'Medium', calories: 0, steps: 0, notes: '', exercises });
+
+// ---------------------------------------------------------------- every screen opens
+await check('Every tab opens', async () => {
+  await seed({ workouts: [done('w1', 1, [ex('Bench press', 'Chest', [[60, 8]])])], settings: {} });
+  for (const h of ['#today', '#train', '#plan', '#money', '#goals']) {
+    await page.evaluate((x) => { location.hash = x; }, h);
+    await sleep(500);
+    const text = await page.locator('main').innerText();
+    expect(text.length > 50, `${h} looks empty`);
+  }
+});
+
+// ---------------------------------------------------------------- logging, warm-ups, plates, sets count
+await check('Log sets, warm-up, plate math, working-set count', async () => {
+  await seed({ workouts: [live([ex('Bench press', 'Chest', [])])], settings: {} }, '#session');
+  const card = page.locator('.ex-card[data-ex="0"]');
+  await card.locator('input[data-f=kg]').fill('70');
+  expect((await card.locator('[data-plates]').innerText()).includes('Per side: 25'), 'plate math for 70 kg');
+  await card.locator('input[data-f=kg]').fill('40');
+  await card.locator('input[data-f=reps]').fill('10');
+  await card.locator('[data-action="session-log"]').click(); await sleep(400);
+  await card.locator('[data-action="session-warm"][data-j="0"]').click(); await sleep(400);
+  await card.locator('input[data-f=kg]').fill('60');
+  await card.locator('input[data-f=reps]').fill('8');
+  await card.locator('[data-action="session-log"]').click(); await sleep(400);
+  const rows = await card.locator('.set-row').allInnerTexts();
+  expect(rows[0].includes('W') && /warm-up/i.test(rows[0]), 'first set shows as warm-up');
+  const stats = (await page.locator('.stats .stat').allInnerTexts()).map((s) => s.replace(/\s+/g, ' '));
+  expect(stats.some((s) => /^1 Sets/.test(s)), `sets stat should be 1 (got ${stats.join(' | ')})`);
+  expect(stats.some((s) => /^480 Volume/.test(s)), 'volume leaves out the warm-up');
+});
+
+// ---------------------------------------------------------------- timed sets
+await check('Timed set with the stopwatch', async () => {
+  await seed({ workouts: [live([ex('Plank', 'Abs', [])])], settings: {} }, '#session');
+  const card = page.locator('.ex-card[data-ex="0"]');
+  expect((await card.locator('.num-field').last().innerText()).toLowerCase().includes('seconds'), 'plank logs seconds');
+  await card.locator('[data-action="session-timer"]').click(); await sleep(2200);
+  await card.locator('[data-action="session-timer"]').click(); await sleep(400);
+  const secs = Number(await card.locator('input[data-f=reps]').inputValue());
+  expect(secs >= 2 && secs <= 3, `stopwatch filled ${secs} s`);
+});
+
+// ---------------------------------------------------------------- supersets and progression
+await check('Superset jump and progression suggestion', async () => {
+  await seed({ workouts: [
+    done('w1', 2, [ex('Incline machine press', 'Chest', [[40, 12], [40, 12], [45, 12]])]),
+    live([ex('Incline machine press', 'Chest', [], { link: true }), ex('Tricep pushdown', 'Triceps', [])]),
+  ], settings: {} }, '#session');
+  const chip = await page.locator('.ex-card[data-ex="0"] .prog-chip').innerText();
+  expect(chip.includes('Try 42.5 kg'), `progression chip: ${chip}`);
+  await page.locator('.ex-card[data-ex="0"] .prog-chip').click(); await sleep(300);
+  await page.locator('.ex-card[data-ex="0"] [data-action="session-log"]').click(); await sleep(700);
+  expect(await page.locator('.ex-card[data-ex="1"].ss-next').count() === 1, 'jumped to the superset partner');
+});
+
+// ---------------------------------------------------------------- discard guard + undo
+await check('Discard needs a real tap and can be undone', async () => {
+  await seed({ workouts: [live([ex('Bench press', 'Chest', [[60, 8]])])], settings: {} }, '#session');
+  await page.locator('[data-action="session-discard"]').click(); await sleep(150);
+  await page.locator('#confirm-root [data-cf="yes"]').click({ force: true }); await sleep(300);
+  let left = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).workouts.length, KEY);
+  expect(left === 1, 'a double tap must not discard');
+  await sleep(600);
+  await page.locator('#confirm-root [data-cf="yes"]').click(); await sleep(600);
+  left = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).workouts.length, KEY);
+  expect(left === 0, 'discarded after a real tap');
+  await page.locator('#toast .toast-undo').click(); await sleep(600);
+  left = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).workouts.length, KEY);
+  expect(left === 1, 'undo brings it back');
+});
+
+// ---------------------------------------------------------------- detailed muscles
+await check('Detailed muscle map (incline → upper chest)', async () => {
+  await seed({ workouts: [done('w1', 0.1, [ex('Incline dumbbell press', 'Chest', [[24, 10], [24, 10], [24, 10], [24, 10]]), ex('Lateral raise', 'Shoulders', [[8, 15], [8, 15]])])], settings: {} }, '#train');
+  await page.locator('[data-action="map-mode"][data-t="fatigue"]').first().click(); await sleep(1500);
+  const text = await page.locator('.bm-fig').first().locator('xpath=ancestor::section[1]').innerText();
+  expect(text.includes('Upper chest') && text.includes('Side delts'), 'upper chest and side delts listed');
+  expect(!/Mid & lower chest\s+\d+%/.test(text), 'lower chest should stay fresh');
+});
+
+// ---------------------------------------------------------------- plan: save a workout as a routine without duplicates
+await check('Save a past workout as a routine, once', async () => {
+  await seed({ workouts: [done('w1', 9, [ex('Bench press', 'Chest', [[60, 12], [60, 10], [60, 8]])])], settings: {} }, '#train');
+  await act('workout-open', { id: 'w1' });
+  await act('workout-to-routine', { id: 'w1' });
+  await page.locator('#sheet-root input[name=day][value="0"]').check({ force: true });
+  await page.locator('#sheet-root button[type=submit]').first().click(); await sleep(600);
+  await act('workout-open', { id: 'w1' });
+  const label = await page.locator('#sheet-root [data-action="workout-to-routine"]').innerText();
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.routines.length === 1 && /Routine:/.test(label), 'one routine, and the workout now points to it');
+  expect(JSON.stringify(d.routines[0].exercises[0].repsList) === '[12,10,8]', 'reps per set copied');
+});
+
+// ---------------------------------------------------------------- backup restore
+await check('Restore adds only what is missing', async () => {
+  await seed({ workouts: [done('keep', 1, [ex('Bench press', 'Chest', [[60, 8]])], { notes: 'mine' })], settings: { budget: 15000 } });
+  const backup = { exportedAt: new Date().toISOString(), settings: { budget: 99999, weightGoal: 70 }, workouts: [done('keep', 1, [], { notes: 'old copy' }), done('lost', 3, [ex('Squat', 'Legs', [[80, 8]])])], expenses: [{ id: 'x1', at: now, amount: 250, category: 'Food', payment: 'UPI', note: '' }] };
+  await page.evaluate((b) => {
+    const file = new File([JSON.stringify(b)], 'backup.json', { type: 'application/json' });
+    const orig = document.createElement.bind(document);
+    document.createElement = (t, o) => { const el = orig(t, o); if (t === 'input') { el.click = () => { const dt = new DataTransfer(); dt.items.add(file); el.files = dt.files; el.dispatchEvent(new Event('change')); }; document.createElement = orig; } return el; };
+  }, backup);
+  await act('import');
+  await sleep(600);
+  await page.locator('#confirm-root [data-cf="yes"]').click(); await sleep(900);
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.workouts.length === 2 && d.workouts.find((w) => w.id === 'keep').notes === 'mine', 'kept my workout, added the lost one');
+  expect(d.expenses.length === 1 && d.settings.budget === 15000 && d.settings.weightGoal === 70, 'expense added, my budget kept');
+});
+
+// ---------------------------------------------------------------- no app errors along the way
+await check('No app errors during the run', async () => {
+  const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });
+  const all = [...appErrors, ...logged.filter((p) => !/test/i.test(p.msg)).map((p) => `problems log: ${p.where}: ${p.msg}`)];
+  expect(all.length === 0, all.slice(0, 3).join(' | '));
+});
+
+await browser.close();
+for (const [s, n, why] of results) console.log(`${s === 'PASS' ? '✅' : '❌'} ${n}${why ? ` — ${why}` : ''}`);
+const failed = results.filter((r) => r[0] === 'FAIL').length;
+console.log(`\n${results.length - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

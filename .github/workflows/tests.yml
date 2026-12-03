@@ -1,0 +1,41 @@
+name: App tests
+
+# Runs the test robot (tests/smoke.mjs) after every publish, and on demand from the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['.github/keepalive']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install the test browser
+        working-directory: tests
+        run: |
+          npm install --no-audit --no-fund --loglevel=error
+          npx playwright install --with-deps chromium
+
+      - name: Serve the app on localhost (test mode, never real data)
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/server.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://localhost:8765/ >/dev/null && break; sleep 0.5; done
+
+      - name: Run the test robot
+        working-directory: tests
+        run: node smoke.mjs

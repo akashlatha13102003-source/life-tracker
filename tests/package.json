@@ -1,0 +1,9 @@
+{
+  "name": "life-tracker-tests",
+  "private": true,
+  "type": "module",
+  "description": "Test robot for Life Tracker. Runs on GitHub Actions after every publish.",
+  "dependencies": {
+    "playwright": "1.49.1"
+  }
+}

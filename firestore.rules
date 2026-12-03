@@ -1,25 +1,28 @@
 rules_version = '2';
 
-// Every member can read and write only their own folder: users/{their user id}/...
-// The owner (you) can also READ members' folders for the Members console, except Money (expenses).
-// Nobody else, including people who find the website, gets anything.
+// Life Tracker database rules. This file is the same as the rules published in
+// Firebase console → Firestore Database → Rules, EXCEPT the admin User IDs:
+// the live rules have the real IDs, this public copy has placeholders.
+// If you paste this file into Firebase, put the real admin IDs back first
+// (Firebase → Authentication → Users → User UID), or admins lose the Members console.
 //
-// SET UP: replace PASTE_OWNER_USER_ID below with your User ID
-// (Life Tracker → Settings → Account → Copy my User ID), then publish these rules in
-// Firebase console → Firestore Database → Rules.
+// Who can do what:
+// - Every member: full access to their own folder users/{their user id}/...
+// - Admins (the IDs in isOwner): read every member's data except Money (expenses),
+//   and change a member's routines and weekly schedule (settings.plan) only.
+// - Nobody else gets anything.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isOwner() {
-      return request.auth != null && request.auth.uid in ["PASTE_OWNER_USER_ID"];
+      return request.auth != null && request.auth.uid in ["ADMIN_USER_ID_1", "ADMIN_USER_ID_2"];
     }
 
-    // A member's own data: full access.
+    // A member's own data: full access (this also lets a member delete their account data).
     match /users/{userId}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
 
-    // Owner: list members and read their settings and profile (name, last active).
-    // Owner can also change a member's weekly schedule (settings.plan), and nothing else in that document.
+    // Admins: list members and read their settings and profile; change only their weekly schedule.
     match /users/{userId} {
       allow read: if isOwner();
       allow update: if isOwner()
@@ -27,12 +30,12 @@ service cloud.firestore {
         && request.resource.data.get('settings', {}).diff(resource.data.get('settings', {})).affectedKeys().hasOnly(['plan']);
     }
 
-    // Owner: create, edit and delete a member's routines.
+    // Admins: create, edit and delete a member's routines.
     match /users/{userId}/routines/{docId} {
       allow write: if isOwner();
     }
 
-    // Owner: read members' workouts, sleep, weight, goals and plans. Never their expenses.
+    // Admins: read members' workouts, sleep, weight, goals, plans and WHOOP. Never their expenses.
     match /users/{userId}/{section}/{docId} {
       allow read: if isOwner() && section != 'expenses';
     }
