@@ -1547,7 +1547,7 @@ function libraryView() {
 
 function regionCounts() {
   const counts = Object.fromEntries(REGIONS.map((r) => [r.id, 0]));
-  for (const e of exDb?.list ?? []) for (const r of REGIONS) if (e.p.some((m) => r.db.includes(m))) counts[r.id] += 1;
+  for (const e of exDb?.list ?? []) for (const r of musclesFor(e.n, dbGroup(e)).p) if (r in counts) counts[r] += 1;
   return counts;
 }
 
@@ -1565,8 +1565,8 @@ function exploreView() {
 
   let results = '';
   if (sel && exDb) {
-    const main = exDb.list.filter((e) => e.p.some((m) => sel.db.includes(m)));
-    const also = exDb.list.filter((e) => !e.p.some((m) => sel.db.includes(m)) && e.s.some((m) => sel.db.includes(m)));
+    const main = exDb.list.filter((e) => musclesFor(e.n, dbGroup(e)).p.includes(sel.id));
+    const also = exDb.list.filter((e) => !musclesFor(e.n, dbGroup(e)).p.includes(sel.id) && musclesFor(e.n, dbGroup(e)).s.includes(sel.id));
     const list = exploreScope === 'main' ? main : also;
     const best = bestLifts();
     const rows = list.slice(0, exploreLimit).map((e) => exerciseRow({ name: e.n, muscle: dbGroup(e), equip: dbEquip(e), db: e }, best)).join('');
@@ -1614,8 +1614,9 @@ async function libraryDetail(name, muscle) {
     if (!d) return null;
     const r = SLUG_REGION[slug];
     if (!r) return null;
-    const primary = d.p.some((m) => r.db.includes(m));
-    const secondary = d.s.some((m) => r.db.includes(m));
+    const m = musclesFor(name, group);
+    const primary = m.p.includes(r.id);
+    const secondary = m.s.includes(r.id);
     return primary ? { cls: 'hit-p' } : secondary ? { cls: 'hit-s' } : { cls: '' };
   };
   openSheet(name, `
@@ -2173,29 +2174,39 @@ function startRoutine(id) {
 
 // Tappable muscle regions for "Explore muscles", the MuscleMap shapes they cover,
 // and the exercise-library muscle names that count as training them.
+// Detailed muscles. `slugs` are the body-diagram shapes (MuscleMap) each one colours.
 const REGIONS = [
-  { id: 'chest', name: 'Chest', slugs: ['chest'], db: ['chest'] },
-  { id: 'shoulders', name: 'Shoulders', slugs: ['deltoids', 'rotatorCuff'], db: ['shoulders'] },
-  { id: 'traps', name: 'Traps', slugs: ['trapezius'], db: ['traps'] },
-  { id: 'lats', name: 'Lats & upper back', slugs: ['upperBack', 'rhomboids'], db: ['lats', 'middle back'] },
-  { id: 'lowerback', name: 'Lower back', slugs: ['lowerBack'], db: ['lower back'] },
-  { id: 'biceps', name: 'Biceps', slugs: ['biceps'], db: ['biceps'] },
-  { id: 'triceps', name: 'Triceps', slugs: ['triceps'], db: ['triceps'] },
-  { id: 'forearms', name: 'Forearms', slugs: ['forearm'], db: ['forearms'] },
-  { id: 'abs', name: 'Abs & obliques', slugs: ['abs', 'obliques', 'serratus'], db: ['abdominals'] },
-  { id: 'glutes', name: 'Glutes', slugs: ['gluteal'], db: ['glutes', 'abductors'] },
-  { id: 'quads', name: 'Quads', slugs: ['quadriceps'], db: ['quadriceps'] },
-  { id: 'hamstrings', name: 'Hamstrings', slugs: ['hamstring'], db: ['hamstrings'] },
-  { id: 'adductors', name: 'Adductors', slugs: ['adductors'], db: ['adductors'] },
-  { id: 'calves', name: 'Calves', slugs: ['calves', 'tibialis'], db: ['calves'] },
-  { id: 'neck', name: 'Neck', slugs: ['neck'], db: ['neck'] },
+  { id: 'upperchest', name: 'Upper chest', slugs: ['upperChest'] },
+  { id: 'lowerchest', name: 'Mid & lower chest', slugs: ['lowerChest', 'chest'] },
+  { id: 'frontdelt', name: 'Front delts', slugs: ['frontDeltoid'] },
+  { id: 'sidedelt', name: 'Side delts', slugs: ['deltoids'] },
+  { id: 'reardelt', name: 'Rear delts', slugs: ['rearDeltoid', 'rotatorCuff'] },
+  { id: 'uppertraps', name: 'Upper traps', slugs: ['upperTrapezius'] },
+  { id: 'traps', name: 'Mid & lower traps', slugs: ['trapezius', 'lowerTrapezius'] },
+  { id: 'lats', name: 'Lats', slugs: ['upperBack'] },
+  { id: 'midback', name: 'Mid back', slugs: ['rhomboids'] },
+  { id: 'lowerback', name: 'Lower back', slugs: ['lowerBack'] },
+  { id: 'biceps', name: 'Biceps', slugs: ['biceps'] },
+  { id: 'triceps', name: 'Triceps', slugs: ['triceps'] },
+  { id: 'forearms', name: 'Forearms', slugs: ['forearm'] },
+  { id: 'upperabs', name: 'Upper abs', slugs: ['upperAbs', 'abs'] },
+  { id: 'lowerabs', name: 'Lower abs', slugs: ['lowerAbs'] },
+  { id: 'obliques', name: 'Obliques', slugs: ['obliques', 'serratus'] },
+  { id: 'hipflexors', name: 'Hip flexors', slugs: ['hipFlexors'] },
+  { id: 'glutes', name: 'Glutes', slugs: ['gluteal'] },
+  { id: 'quads', name: 'Quads', slugs: ['quadriceps', 'outerQuad', 'innerQuad'] },
+  { id: 'hamstrings', name: 'Hamstrings', slugs: ['hamstring'] },
+  { id: 'adductors', name: 'Adductors', slugs: ['adductors'] },
+  { id: 'calves', name: 'Calves', slugs: ['calves', 'tibialis'] },
+  { id: 'neck', name: 'Neck', slugs: ['neck'] },
 ];
 const SLUG_REGION = Object.fromEntries(REGIONS.flatMap((r) => r.slugs.map((s) => [s, r])));
 // The app's own muscle groups (used for sets per week) drawn on the same body.
 const GROUP_SLUGS = {
-  Chest: ['chest'], Back: ['upperBack', 'rhomboids', 'lowerBack'], Shoulders: ['deltoids', 'rotatorCuff', 'trapezius'],
-  Biceps: ['biceps'], Triceps: ['triceps'], Forearms: ['forearm'], Abs: ['abs', 'obliques', 'serratus'],
-  Legs: ['quadriceps', 'hamstring', 'gluteal', 'calves', 'adductors', 'tibialis'],
+  Chest: ['chest', 'upperChest', 'lowerChest'], Back: ['upperBack', 'rhomboids', 'lowerBack'],
+  Shoulders: ['deltoids', 'rotatorCuff', 'trapezius', 'frontDeltoid', 'rearDeltoid', 'upperTrapezius', 'lowerTrapezius'],
+  Biceps: ['biceps'], Triceps: ['triceps'], Forearms: ['forearm'], Abs: ['abs', 'obliques', 'serratus', 'upperAbs', 'lowerAbs'],
+  Legs: ['quadriceps', 'hamstring', 'gluteal', 'calves', 'adductors', 'tibialis', 'innerQuad', 'outerQuad', 'hipFlexors'],
 };
 const SLUG_GROUP = Object.fromEntries(Object.entries(GROUP_SLUGS).flatMap(([g, ss]) => ss.map((s) => [s, g])));
 // Exercise-library muscle names → the app's groups.
@@ -2259,14 +2270,20 @@ const dbEquip = (e) => ({ 'body only': 'Body weight', 'e-z curl bar': 'EZ bar', 
 const imgUrl = (e, frame = 0) => `${EXDB_IMG}/${encodeURI(e.img)}/${frame}.jpg`;
 /* ================= Muscle engine: sets, fatigue, strength ================= */
 
-const DB_REGION = Object.fromEntries(REGIONS.flatMap((r) => r.db.map((m) => [m, r.id])));
+// The exercise library names broad muscles; these are their detailed default, which the movement rules then narrow.
+const DB_REGION = {
+  abdominals: ['upperabs', 'lowerabs'], abductors: ['glutes'], adductors: ['adductors'], biceps: ['biceps'], calves: ['calves'],
+  chest: ['upperchest', 'lowerchest'], forearms: ['forearms'], glutes: ['glutes'], hamstrings: ['hamstrings'], lats: ['lats'],
+  'lower back': ['lowerback'], 'middle back': ['midback'], neck: ['neck'], quadriceps: ['quads'], shoulders: ['frontdelt', 'sidedelt'],
+  traps: ['uppertraps', 'traps'], triceps: ['triceps'],
+};
 const regionById = (id) => REGIONS.find((r) => r.id === id) ?? null;
 const MAP_REGIONS = REGIONS.filter((r) => r.id !== 'neck');
 // When an exercise isn't in the photo library, its group decides the muscles (main + helpers).
 const GROUP_REGIONS = {
-  Chest: { p: ['chest'], s: ['shoulders', 'triceps'] }, Back: { p: ['lats'], s: ['biceps', 'lowerback'] },
-  Shoulders: { p: ['shoulders'], s: ['triceps'] }, Biceps: { p: ['biceps'], s: ['forearms'] }, Triceps: { p: ['triceps'], s: [] },
-  Forearms: { p: ['forearms'], s: [] }, Abs: { p: ['abs'], s: [] }, Legs: { p: ['quads'], s: ['glutes', 'hamstrings'] },
+  Chest: { p: ['upperchest', 'lowerchest'], s: ['frontdelt', 'triceps'] }, Back: { p: ['lats', 'midback'], s: ['biceps', 'reardelt', 'lowerback'] },
+  Shoulders: { p: ['frontdelt', 'sidedelt'], s: ['triceps'] }, Biceps: { p: ['biceps'], s: ['forearms'] }, Triceps: { p: ['triceps'], s: [] },
+  Forearms: { p: ['forearms'], s: [] }, Abs: { p: ['upperabs', 'lowerabs'], s: ['obliques'] }, Legs: { p: ['quads'], s: ['glutes', 'hamstrings'] },
   Cardio: { p: [], s: [] },
 };
 const muscleOf = (e) => (MUSCLES.includes(e.muscle) ? e.muscle : guessMuscle(e.name));
@@ -2278,13 +2295,59 @@ function musclesFor(name, group) {
   const d = dbFor(name);
   let res;
   if (d && d.c !== 'cardio') {
-    const p = [...new Set(d.p.map((m) => DB_REGION[m]).filter(Boolean))];
-    res = { p, s: [...new Set(d.s.map((m) => DB_REGION[m]).filter((x) => x && !p.includes(x)))] };
+    const p = [...new Set(d.p.flatMap((m) => DB_REGION[m] ?? []))];
+    res = { p, s: [...new Set(d.s.flatMap((m) => DB_REGION[m] ?? []))].filter((x) => !p.includes(x)) };
   } else {
-    res = GROUP_REGIONS[group ?? guessMuscle(name)] ?? { p: [], s: [] };
+    const g = GROUP_REGIONS[group ?? guessMuscle(name)] ?? { p: [], s: [] };
+    res = { p: [...g.p], s: [...g.s] };
   }
+  res = refineMuscles(name, res);
   muscleCache.set(key, res);
   return res;
+}
+
+/**
+ * Narrows broad muscles to the part a movement really trains, from words in the exercise name
+ * (works for library and your own exercises). E.g. incline → upper chest, lateral raise → side delts.
+ */
+function refineMuscles(name, res) {
+  const n = ` ${normName(name)} `;
+  const has = (re) => re.test(n);
+  let p = [...res.p];
+  let s = [...res.s];
+  const set = (main, helpers = null) => { p = [...main]; if (helpers) s = [...helpers]; };
+  const add = (list, ...ids) => ids.forEach((id) => { if (!list.includes(id)) list.push(id); });
+  const isChest = p.includes('upperchest') || p.includes('lowerchest');
+  const isShoulder = p.includes('frontdelt') || p.includes('sidedelt') || p.includes('reardelt');
+  const isAbs = p.some((r) => ['upperabs', 'lowerabs', 'obliques'].includes(r));
+
+  if (isChest) {
+    if (has(/\bincline\b/)) { p = p.filter((r) => r !== 'lowerchest'); add(p, 'upperchest'); add(s, 'frontdelt'); }
+    else if (has(/\bdecline\b|\bdips?\b/)) { p = p.filter((r) => r !== 'upperchest'); add(p, 'lowerchest'); }
+    s = s.filter((r) => r !== 'sidedelt'); // chest work uses the front delts, not the sides
+  }
+  if (has(/\bupright row\b/)) set(['sidedelt', 'uppertraps'], ['frontdelt', 'biceps']);
+  else if (has(/\blateral raise|\bside raise|\blateral\b.*\braise|\blu raise|\by[- ]raise/)) set(['sidedelt'], ['uppertraps']);
+  else if (has(/\brear delt|\breverse (fly|flye|flyes|pec)|\bface pull|\brear lateral|\bbent[- ]over (lateral|raise|fly)|\bback fly|\bback flyes|\bpull[- ]aparts?/)) set(['reardelt'], ['midback', 'traps']);
+  else if (has(/\bfront raise\b/)) set(['frontdelt'], ['sidedelt', 'upperchest']);
+  else if (isShoulder && has(/\bpress\b|\boverhead\b|\bmilitary\b|\barnold\b|\bpush press\b/)) set(['frontdelt'], ['sidedelt', 'triceps', 'uppertraps']);
+  else if (has(/\brow\b|\brows\b/) && !isChest) set(['lats', 'midback'], ['reardelt', 'biceps', 'traps']);
+  else if (has(/pull[- ]?downs?|pull[- ]?ups?|chin[- ]?ups?/)) set(['lats'], ['biceps', 'midback', 'reardelt']);
+  else if (has(/\bpullover\b/)) set(['lats'], ['lowerchest', 'triceps']);
+  else if (has(/\bshrugs?\b/)) set(['uppertraps'], ['forearms']);
+
+  if (isAbs || has(/\bcrunch|\bsit[- ]?ups?|\bleg raise|\bknee raise|\bplank|\btwist|\boblique|\bwoodchop|\bwood chop|\bside bend|\btoes to bar|\bv[- ]ups?|\bhollow|\bdead bug|\bmountain climber/)) {
+    if (has(/\btwist|\boblique|\bside bend|\bwoodchop|\bwood chop|\bwindmill|\bside plank|\bbicycle|\bpallof|\bheel touch/)) set(['obliques'], ['upperabs', 'lowerabs']);
+    else if (has(/\breverse crunch|\bleg raise|\bknee raise|\bknees? to|\btoes to bar|\bflutter|\bscissor|\bleg lift|\bhanging/)) set(['lowerabs', 'hipflexors'], ['upperabs', 'obliques']);
+    else if (has(/\bv[- ]ups?|\bjackknife/)) set(['upperabs', 'lowerabs'], ['hipflexors']);
+    else if (has(/\bplank|\bhollow|\bdead bug|\bvacuum|\bab wheel|\brollout/)) set(['upperabs', 'lowerabs'], ['obliques']);
+    else if (has(/\bmountain climber/)) set(['lowerabs', 'hipflexors'], ['frontdelt']);
+    else if (has(/\bcrunch|\bsit[- ]?ups?/)) set(['upperabs'], ['lowerabs', 'obliques']);
+  }
+  if (has(/\badductor|\badduction|\bcopenhagen/)) set(['adductors'], []);
+  if (has(/\bhip flexor|\bpsoas/)) set(['hipflexors'], ['lowerabs']);
+  s = s.filter((r) => !p.includes(r));
+  return { p, s };
 }
 /** Every logged set (finished workouts and the one running now), with the muscles it trained. */
 function setEvents() {
@@ -2303,10 +2366,18 @@ function setEvents() {
 
 /* ---------- Sets per muscle ---------- */
 const REGION_RANGES = {
-  chest: [10, 20], shoulders: [8, 20], traps: [4, 12], lats: [10, 20], lowerback: [4, 10], biceps: [8, 18], triceps: [8, 18],
-  forearms: [4, 12], abs: [6, 16], glutes: [8, 18], quads: [8, 18], hamstrings: [6, 16], adductors: [4, 10], calves: [6, 16],
+  upperchest: [6, 16], lowerchest: [8, 18], frontdelt: [6, 16], sidedelt: [8, 20], reardelt: [6, 16], uppertraps: [4, 12], traps: [4, 12],
+  lats: [10, 20], midback: [8, 18], lowerback: [4, 10], biceps: [8, 18], triceps: [8, 18], forearms: [4, 12],
+  upperabs: [6, 16], lowerabs: [6, 16], obliques: [4, 12], hipflexors: [2, 10],
+  glutes: [8, 18], quads: [8, 18], hamstrings: [6, 16], adductors: [4, 10], calves: [6, 16],
 };
-const regionRanges = () => ({ ...REGION_RANGES, ...(data().settings.regionRanges ?? {}) });
+// Ranges saved before muscles were split carry over to their parts.
+const OLD_RANGE_KEYS = { chest: ['upperchest', 'lowerchest'], shoulders: ['frontdelt', 'sidedelt', 'reardelt'], abs: ['upperabs', 'lowerabs'] };
+const regionRanges = () => {
+  const saved = { ...(data().settings.regionRanges ?? {}) };
+  for (const [old, parts] of Object.entries(OLD_RANGE_KEYS)) if (saved[old]) parts.forEach((p) => { saved[p] ??= saved[old]; });
+  return { ...REGION_RANGES, ...saved };
+};
 let mapMode = 'sets';
 let mapScope = 'done'; // done | plan
 let mapPeriod = 'week'; // week | month
@@ -2362,8 +2433,9 @@ function regionLifts(regionId) {
 /* ---------- Fatigue: builds with each set, fades over the following days ---------- */
 // Hours for fatigue to fall to about a third. Big muscles recover slower than small ones.
 const RECOVERY_H = {
-  chest: 36, lats: 36, lowerback: 40, quads: 40, hamstrings: 40, glutes: 40, shoulders: 30, traps: 30,
-  adductors: 30, calves: 28, biceps: 24, triceps: 24, forearms: 20, abs: 20, neck: 20,
+  upperchest: 36, lowerchest: 36, lats: 36, midback: 34, lowerback: 40, quads: 40, hamstrings: 40, glutes: 40,
+  frontdelt: 30, sidedelt: 28, reardelt: 28, uppertraps: 30, traps: 30, adductors: 30, calves: 28, hipflexors: 24,
+  biceps: 24, triceps: 24, forearms: 20, upperabs: 20, lowerabs: 20, obliques: 20, neck: 20,
 };
 const FATIGUE_CAP = 6; // about 6 recent hard sets ≈ 63%
 function fatigueLoads(now = Date.now()) {
