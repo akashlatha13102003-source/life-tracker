@@ -3612,7 +3612,7 @@ function closeSheet() {
  * home-screen apps block or auto-cancel. Sits above any open panel, so edits in progress are kept.
  * Resolves true for the main button, false for Cancel, the backdrop or Escape.
  */
-function askConfirm({ title, message = '', yes = 'Delete', danger = true }) {
+function askConfirm({ title, message = '', yes = 'Delete', no = 'Cancel', danger = true }) {
   return new Promise((resolve) => {
     let root = document.getElementById('confirm-root');
     if (!root) { root = document.createElement('div'); root.id = 'confirm-root'; document.body.append(root); }
@@ -3623,7 +3623,7 @@ function askConfirm({ title, message = '', yes = 'Delete', danger = true }) {
         <h3 id="cf-title">${esc(title)}</h3>
         ${message ? `<p id="cf-msg">${esc(message)}</p>` : ''}
         <div class="cf-actions">
-          <button type="button" class="btn ghost press" data-cf="no">Cancel</button>
+          <button type="button" class="btn ghost press" data-cf="no">${esc(no)}</button>
           <button type="button" class="btn press ${danger ? 'cf-danger' : ''}" data-cf="yes">${esc(yes)}</button>
         </div>
       </div>`;
@@ -3638,10 +3638,13 @@ function askConfirm({ title, message = '', yes = 'Delete', danger = true }) {
       setTimeout(() => { if (root.dataset.open === 'false') root.innerHTML = ''; }, 220);
       resolve(answer);
     };
+    // A quick second tap on the button that opened this box must not answer it.
+    const openedAt = performance.now();
     root.onclick = (e) => {
       const b = e.target.closest('[data-cf]');
       if (!b) return;
       e.stopPropagation();
+      if (performance.now() - openedAt < 600) return;
       finish(b.dataset.cf === 'yes');
     };
     document.addEventListener('keydown', onKey, true);
@@ -4230,11 +4233,18 @@ const ACTIONS = {
     const s = activeSession();
     if (!s) return;
     const n = workoutSets(s);
-    if (!(await askConfirm({ title: 'Discard this workout?', message: n ? `The ${plural(n, 'set')} you logged will be deleted. This can’t be undone.` : 'Nothing has been logged yet.', yes: 'Discard' }))) return;
+    if (!(await askConfirm({ title: 'Discard this workout?', message: n ? `The ${plural(n, 'set')} you logged will be deleted.` : 'Nothing has been logged yet.', yes: 'Discard', no: 'Keep training' }))) return;
     if (!activeSession()) return;
+    const saved = { ...s };
+    delete saved.id;
     Object.keys(drafts).forEach((k) => { if (k.startsWith(`${s.id}:`)) delete drafts[k]; });
-    write(store.remove('workouts', s.id), 'Workout discarded');
+    write(store.remove('workouts', s.id));
     go('train');
+    toast('Workout discarded', false, () => {
+      // Put it back exactly as it was, under the same id, and return to it.
+      write(store.set('workouts', s.id, saved), 'Workout restored');
+      go('session');
+    });
   },
   'workout-open': (el) => workoutDetail(el.dataset.id),
   'workout-edit': (el) => workoutEditor(el.dataset.id),
