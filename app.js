@@ -57,6 +57,7 @@ const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)')
 /* ================= Icons (simple line set) ================= */
 
 const ICONS = {
+  swap: '<path d="M7 4 3 8l4 4"/><path d="M3 8h13a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8a4 4 0 0 1-4-4"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
   share: '<path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -2380,7 +2381,7 @@ document.addEventListener('input', (e) => {
 });
 
 /** Start a live gym session with a routine's exercises already added. */
-function startRoutine(id) {
+function startRoutine(id, message = null) {
   const r = routineById(id);
   if (!r) return;
   if (activeSession()) { go('session'); return; }
@@ -2389,7 +2390,7 @@ function startRoutine(id) {
     muscles: routineMuscles(r),
     exercises: r.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: [], target: { sets: e.sets, reps: e.reps, ...(e.repsList ? { repsList: e.repsList } : {}) }, ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}), ...(e.link ? { link: true } : {}) })),
     minutes: 0, intensity: 'Medium', calories: 0, steps: 0, notes: '',
-  }), `${r.name} started`);
+  }), message ?? `${r.name} started`);
   route = 'session';
   animateNext = true;
   history.replaceState(null, '', '#session');
@@ -2881,6 +2882,36 @@ document.addEventListener('input', (e) => {
 });
 
 /** The "Today" line under the Recovery ring: what's on for today. */
+/* ---------- Smart swap: today's routine works tired muscles → suggest a fresh one ---------- */
+
+/** How tired a routine's main muscles are: share of its sets on muscles ≥ 60% fatigued, set-weighted average, worst muscle. */
+function routineFatigue(r, loads = fatigueLoads()) {
+  let total = 0; let tired = 0; let sumF = 0; let worst = null;
+  for (const e of r?.exercises ?? []) {
+    if (isCardio(e)) continue;
+    const main = musclesFor(e.name, e.muscle).p.filter((x) => x !== 'neck');
+    if (!main.length) continue;
+    const [reg, f] = main.map((x) => [x, fatiguePct(loads[x])]).sort((a, b) => b[1] - a[1])[0];
+    const n = Math.max(1, Number(e.sets) || 1);
+    total += n; sumF += f * n;
+    if (f >= 60) tired += n;
+    if (!worst || f > worst[1]) worst = [reg, f];
+  }
+  return { total, share: total ? tired / total : 0, avg: total ? sumF / total : 0, worst };
+}
+/** When the planned routine mainly works muscles ≥ 60% fatigued, the freshest other routine (or null). */
+function swapSuggestion(planned) {
+  if (!planned) return null;
+  const loads = fatigueLoads();
+  const cur = routineFatigue(planned, loads);
+  if (!cur.total || cur.share < 0.5) return null;
+  const alt = sortedRoutines().filter((r) => r.id !== planned.id)
+    .map((r) => ({ r, f: routineFatigue(r, loads) }))
+    .filter((x) => x.f.total && x.f.share === 0 && x.f.avg < 30)
+    .sort((a, b) => a.f.avg - b.f.avg)[0];
+  return alt ? { worst: cur.worst, alt: alt.r } : null;
+}
+
 function todayPlanLine(rec) {
   const live = activeSession();
   if (live) return '';
@@ -2891,10 +2922,16 @@ function todayPlanLine(rec) {
   }
   if (rec.planned) {
     const fresh = rec.targets.length ? rec.targets.map((r) => `${regionById(r)?.name ?? r} ${fatiguePct(fatigueLoads()[r])}%`).slice(0, 2).join(' · ') : '';
+    const swap = viewing ? null : swapSuggestion(rec.planned);
     return `<div class="today-line">
       <span><b>Today: ${esc(rec.planned.name)}</b>${fresh ? `<small>Fatigue: ${esc(fresh)}</small>` : ''}</span>
       <button class="btn tint press" style="--c:var(--train)" data-action="start-routine" data-id="${esc(rec.planned.id)}">${icon('bolt', 16, 2.2)}Start</button>
-    </div>`;
+    </div>
+    ${swap ? `<button type="button" class="swap-line press" data-action="swap-today" data-id="${esc(swap.alt.id)}">
+      <span class="swap-ic">${icon('swap', 16, 2.2)}</span>
+      <span class="swap-txt"><b>${esc(regionById(swap.worst[0])?.name ?? 'Muscles')} ${swap.worst[1]}% fatigued → do ${esc(swap.alt.name)} today instead</b>
+        <small>Only today changes. Your weekly plan stays the same.</small></span>
+      <span class="pill swap-pill">Swap</span></button>` : ''}`;
   }
   const tired = rec.worst && rec.worst[1] >= 30 ? `${regionById(rec.worst[0])?.name} recovering (${rec.worst[1]}%)` : 'everything fresh';
   const restToday = planDays()[dayIndex()] === 'rest';
@@ -4991,6 +5028,7 @@ const ACTIONS = {
     rerenderRoutine();
   },
   'start-routine': (el) => { closeSheet(); startRoutine(el.dataset.id); },
+  'swap-today': (el) => { closeSheet(); const r = routineById(el.dataset.id); if (r) startRoutine(r.id, `Swapped: ${r.name} today · plan unchanged`); },
   // Muscle map
   'map-mode': (el) => { mapMode = el.dataset.t; mapShowAll = false; render(); },
   'map-scope': (el) => { mapScope = el.dataset.t; render(); },

@@ -1693,3 +1693,12 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .pavg-key i.k-raw { width: 6px; height: 6px; border: 0; border-radius: 50%; background: var(--c); opacity: 0.8; }
 .metric-trend { font-size: 11px; font-weight: 600; color: var(--s); white-space: nowrap; margin-top: 2px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .wk-note { margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+
+/* ---------- Smart swap (Today) ---------- */
+.swap-line { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 8px; padding: 11px 12px; text-align: left; font: inherit; color: inherit;
+  border-radius: 16px; border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent); background: color-mix(in srgb, var(--warning) 9%, var(--surface-2)); }
+.swap-ic { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; color: var(--warning); background: color-mix(in srgb, var(--warning) 16%, transparent); }
+.swap-txt { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.swap-txt b { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.swap-txt small { font-size: 11px; color: var(--text-3); }
+.swap-pill { flex: none; background: var(--warning); color: #1a1300; }

@@ -250,6 +250,28 @@ await check('Weight: 7-day average line and "−0.4 kg this week"', async () => 
   expect(/−0\.4 kg this week/.test(await page.locator('.bw-chips').innerText()), 'weekly change chip on the card');
 });
 
+// ---------------------------------------------------------------- smart swap
+await check('Smart swap: tired shoulders → start Legs today, plan unchanged', async () => {
+  const wed = new Date(2026, 11, 2, 10, 0).getTime(); // Wednesday 10 am; shoulders trained Tuesday 8 pm
+  const sh = { id: 'sh', name: 'Shoulders', createdAt: 1, exercises: [{ name: 'Overhead press', muscle: 'Shoulders', sets: 3, reps: 8 }, { name: 'Lateral raise', muscle: 'Shoulders', sets: 3, reps: 15 }] };
+  const legs = { id: 'legs', name: 'Legs', createdAt: 2, exercises: [{ name: 'Squat', muscle: 'Legs', sets: 4, reps: 8 }, { name: 'Leg curl', muscle: 'Legs', sets: 3, reps: 12 }] };
+  const ten = (kg, reps) => Array.from({ length: 10 }, () => [kg, reps]);
+  const plan = { days: [null, null, 'sh', null, 'legs', null, null] };
+  const p = await datedPage(wed);
+  try {
+    await seed({ routines: [sh, legs], settings: { plan },
+      workouts: [{ ...done('t', 0, [ex('Overhead press', 'Shoulders', ten(40, 8)), ex('Lateral raise', 'Shoulders', ten(10, 12))]), at: wed - 14 * 3600e3 }] }, '#today', p);
+    const swap = p.locator('[data-action="swap-today"]');
+    const text = (await swap.innerText()).replace(/\s+/g, ' ');
+    expect(/\d+% fatigued → do Legs today instead/.test(text), `swap text: ${text}`);
+    await swap.click(); await p.waitForTimeout(800);
+    const d = await p.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+    const live = d.workouts.find((w) => w.status === 'active');
+    expect(live?.routineId === 'legs', 'Legs session started');
+    expect(JSON.stringify(d.settings.plan) === JSON.stringify(plan), 'weekly plan unchanged');
+  } finally { await p.context().close(); }
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });
