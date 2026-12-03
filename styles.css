@@ -1726,3 +1726,11 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .rot-ctrl .x-btn { padding: 6px 4px; }
 .rot-ctrl .x-btn:disabled { opacity: 0.25; }
 .rot-row .pill { padding: 4px 9px; font-size: 11px; background: var(--water); }
+
+/* ---------- Members console: inactive alerts ---------- */
+.m-chip.idle { color: #ff9b9b; font-weight: 600; background: color-mix(in srgb, var(--critical) 16%, transparent); }
+.member-card.is-idle { border-color: color-mix(in srgb, var(--critical) 40%, var(--line)); }
+.idle-note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border-radius: 14px; font-size: 13px; line-height: 1.35;
+  color: var(--text-2); background: color-mix(in srgb, var(--critical) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--critical) 30%, transparent); }
+.idle-note svg { flex: none; color: #ff7b7b; margin-top: 1px; }
+.idle-note b { color: var(--text); font-weight: 600; }

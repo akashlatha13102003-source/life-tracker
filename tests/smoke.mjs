@@ -326,6 +326,29 @@ await check('Rotation plan: next after the last one done, shown on Plan and Toda
   expect(d.settings.plan.order.join() === 'push,legs,pull' && d.settings.plan.days[0] === 'push', 'both plans kept');
 });
 
+// ---------------------------------------------------------------- members console (sample members, test mode only)
+const DEMO = 'lt-demo-members';
+const demoMembers = () => [
+  { uid: 'm1', email: 'anna@example.com', lastSeen: now - 60000, data: { workouts: [done('a1', 1, [ex('Squat', 'Legs', [[80, 8]])])] } },
+  { uid: 'm2', email: 'ben@example.com', lastSeen: now - 3600e3, data: { workouts: [done('b1', 6, [ex('Bench press', 'Chest', [[60, 8]])])], expenses: [{ id: 'x', at: now, amount: 999, category: 'Food', payment: 'UPI', note: 'secret' }] } },
+  { uid: 'm3', email: 'cara@example.com', lastSeen: now - 7200e3, data: {} },
+];
+async function openMembers(members = demoMembers(), mine = { settings: {} }) {
+  await seed(mine);
+  await page.evaluate(([k, m]) => localStorage.setItem(k, JSON.stringify(m)), [DEMO, members]);
+  await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('.tabbar'); await sleep(800);
+  await act('members'); await sleep(900);
+}
+
+await check('Members console: inactive members flagged and on top', async () => {
+  await openMembers();
+  const cards = await page.locator('#sheet-root .member-card').allInnerTexts();
+  expect(cards.length === 3, `3 members listed (got ${cards.length})`);
+  expect(/Ben/.test(cards[0]) && /No workout for 6 days/.test(cards[0]), `Ben first and flagged: ${cards[0].replace(/\s+/g, ' ')}`);
+  expect(!/No workout for/.test(cards[1] + cards[2]), 'others not flagged');
+  expect(/1 member hasn’t trained in 5\+ days/.test(await page.locator('#sheet-root .idle-note').innerText()), 'summary line');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

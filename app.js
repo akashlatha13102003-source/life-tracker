@@ -5597,8 +5597,19 @@ function memberSummary(d) {
       sleep,
       rec: hasData ? recoveryStatus() : null,
       lastActive: Math.max(last?.at ?? 0, sleep?.at ?? 0, wt?.at ?? 0),
+      // Whole days since their last workout (null = never trained).
+      idleDays: last ? Math.round((startOfDay().getTime() - startOfDay(last.at).getTime()) / 864e5) : null,
     };
   });
+}
+
+const IDLE_DAYS = 5; // no workout for this many days → flagged in the Members console
+const isIdle = (x) => !x.live && x.idleDays !== null && x.idleDays >= IDLE_DAYS;
+/** Members who need a nudge first (longest without a workout on top), then never-trained, then by last opened. */
+function sortMembers(list, datas) {
+  const rows = list.map((m, i) => ({ m, d: datas[i], x: datas[i] ? memberSummary(datas[i]) : null }));
+  const rank = (r) => (!r.x ? 2 : isIdle(r.x) ? 0 : r.x.idleDays === null ? 1 : 2);
+  return rows.sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? b.x.idleDays - a.x.idleDays : 0) || (b.m.lastSeen || 0) - (a.m.lastSeen || 0));
 }
 
 const removeBtn = (m) => `<button type="button" class="member-remove press" data-action="member-remove" data-uid="${esc(m.uid)}" aria-label="Remove ${esc(m.email || 'member')} from the list">${icon('trash', 16)}</button>`;
@@ -5629,12 +5640,13 @@ function memberCard(m, d) {
   const x = memberSummary(d);
   const chips = [
     x.live ? `<span class="m-chip live">${icon('gym', 13, 2.2)}Training now</span>` : '',
-    x.last ? `<span class="m-chip">${icon(typeIcon(x.last.type), 13, 2)}${esc(x.last.title || x.last.type || 'Workout')} · ${esc(fmtAgo(x.last.at))}</span>` : '<span class="m-chip faint">No workouts yet</span>',
+    isIdle(x) ? `<span class="m-chip idle">${icon('alert', 13, 2.2)}No workout for ${x.idleDays} days</span>`
+      : x.last ? `<span class="m-chip">${icon(typeIcon(x.last.type), 13, 2)}${esc(x.last.title || x.last.type || 'Workout')} · ${esc(fmtAgo(x.last.at))}</span>` : '<span class="m-chip faint">No workouts yet</span>',
     x.sleep ? `<span class="m-chip">${icon('moon', 13, 2)}${fmtSleep(x.sleep.sleep)}</span>` : '',
     x.weight ? `<span class="m-chip">${icon('scale', 13, 2)}${fmtKg(x.weight)} kg</span>` : '',
     x.rec?.whoop?.strain != null ? `<span class="m-chip whoop">${icon('flame', 13, 2)}Strain ${x.rec.whoop.strain}</span>` : '',
   ].join('');
-  return `<div class="member-wrap"><button type="button" class="member-card card press" data-action="member-view" data-uid="${esc(m.uid)}">
+  return `<div class="member-wrap"><button type="button" class="member-card card press ${isIdle(x) ? 'is-idle' : ''}" data-action="member-view" data-uid="${esc(m.uid)}">
     <div class="member-top">
       <div class="avatar">${esc(memberName(m.email)[0])}</div>
       <div class="row-main"><div class="row-title">${esc(memberName(m.email))}</div>
@@ -5655,8 +5667,11 @@ async function membersConsole(fresh = false) {
       memberCache.clear();
     }
     const datas = await Promise.all(memberList.map((m) => memberData(m.uid).catch(() => null)));
+    const rows = sortMembers(memberList, datas);
+    const idle = rows.filter((r) => r.x && isIdle(r.x)).length;
     const html = memberList.length
-      ? `<div class="stack members">${memberList.map((m, i) => memberCard(m, datas[i])).join('')}</div>`
+      ? `${idle ? `<div class="idle-note">${icon('alert', 16, 2.2)}<span><b>${idle === 1 ? '1 member hasn’t' : `${idle} members haven’t`} trained in ${IDLE_DAYS}+ days.</b> They’re at the top.</span></div>` : ''}
+        <div class="stack members">${rows.map((r) => memberCard(r.m, r.d)).join('')}</div>`
       : emptyState('people', 'No members yet. A member shows up here after they open the app once.');
     const sheetBody = document.querySelector('#sheet-root .sheet[aria-label="Members"] .sheet-body');
     if (sheetBody) sheetBody.innerHTML = body(html);
