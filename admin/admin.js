@@ -1,0 +1,498 @@
+// Life Tracker admin dashboard. Same login and database as the app (store.js), laid out for a laptop.
+// Super admin: everyone, plus admins and super admins. Admin: only the members assigned to them.
+// Money (expenses) is never loaded here: the database rules don't allow it.
+import { createStore } from '../store.js';
+
+const DAY = 864e5;
+const IDLE_DAYS = 5;
+const app = document.getElementById('app');
+let store;
+let role = null; // 'super' | 'admin'
+let roles = null; // access/roles (super admin only; null = rules not live yet)
+let members = []; // [{ uid, email, lastSeen, coach, d, s }]
+const state = { view: 'overview', detail: null, q: '', filter: 'all', coach: '', sort: { key: 'lastWorkout', dir: -1 }, selected: new Set(), loading: true, error: null };
+
+/* ---------------- small helpers ---------------- */
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const titleCase = (n) => String(n ?? '').toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
+const memberName = (email) => titleCase(String(email || 'Member').split('@')[0].replace(/[._-]+/g, ' ').trim()) || 'Member';
+const startOfDay = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d; };
+const startOfWeek = (t = Date.now()) => { const d = startOfDay(t); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d; };
+const sum = (list, f) => list.reduce((a, x) => a + (Number(f(x)) || 0), 0);
+const fmtDate = (t) => new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+const fmtKg = (v) => `${Math.round(v * 10) / 10}`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const makeId = () => (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 20) : `${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
+function ago(t) {
+  if (!t) return 'never';
+  const min = Math.round((Date.now() - t) / 60000);
+  if (min < 2) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 1440) return `${Math.round(min / 60)} h ago`;
+  const days = Math.round((startOfDay().getTime() - startOfDay(t).getTime()) / DAY);
+  return days <= 1 ? 'yesterday' : days < 30 ? `${days} days ago` : fmtDate(t);
+}
+const workSets = (e) => (Array.isArray(e.sets) ? e.sets.filter((s) => !s.warm) : []);
+function toast(msg, bad = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.toggle('bad', bad);
+  el.classList.add('show');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => el.classList.remove('show'), bad ? 5000 : 2600);
+}
+async function mapLimit(list, n, fn) {
+  const out = new Array(list.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); } }));
+  return out;
+}
+const coachOf = (m) => m.coach?.name ?? Object.values(roles?.admins ?? {}).find((a) => (a.members ?? []).includes(m.uid))?.name ?? null;
+const myName = () => roles?.admins?.[store.user?.uid]?.name ?? memberName(store.user?.email);
+
+/* ---------------- numbers for one member ---------------- */
+function summarize(m, d) {
+  const weekStart = startOfWeek().getTime();
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const done = (d.workouts ?? []).filter((w) => w.status !== 'active').sort((a, b) => b.at - a.at);
+  const last = done[0] ?? null;
+  const daysSince = last ? Math.round((startOfDay().getTime() - startOfDay(last.at).getTime()) / DAY) : null;
+  const weights = [...(d.weights ?? [])].sort((a, b) => b.at - a.at);
+  const avgKg = (from, to) => { const w = weights.filter((x) => x.at >= from && x.at < to); return w.length ? sum(w, (x) => x.kg) / w.length : null; };
+  const t = Date.now();
+  const a1 = avgKg(t - 7 * DAY, t + 1); const a0 = avgKg(t - 14 * DAY, t - 7 * DAY);
+  const sleeps = (d.checkins ?? []).filter((c) => (c.at ?? 0) >= t - 7 * DAY && Number.isFinite(Number(c.sleep)));
+  const whoop = [...(d.whoop ?? [])].filter((w) => Number.isFinite(w.recovery)).sort((a, b) => (a.day < b.day ? 1 : -1))[0] ?? null;
+  const weeks = Array.from({ length: 12 }, (_, i) => {
+    const s = startOfWeek(); s.setDate(s.getDate() - (11 - i) * 7);
+    const e = new Date(s); e.setDate(e.getDate() + 7);
+    return { start: s.getTime(), n: done.filter((w) => w.at >= s.getTime() && w.at < e.getTime()).length };
+  });
+  return {
+    done, last, daysSince,
+    lastWorkout: last?.at ?? 0,
+    week: done.filter((w) => w.at >= weekStart).length,
+    month: done.filter((w) => w.at >= monthStart).length,
+    minutesWeek: sum(done.filter((w) => w.at >= weekStart), (w) => w.minutes),
+    sets30: sum(done.filter((w) => w.at >= t - 30 * DAY), (w) => sum(w.exercises ?? [], (e) => workSets(e).length)),
+    kg: weights[0]?.kg ?? null,
+    kgChange: a1 != null && a0 != null ? Math.round((a1 - a0) * 10) / 10 : null,
+    sleep: sleeps.length ? Math.round((sum(sleeps, (c) => c.sleep) / sleeps.length) * 10) / 10 : null,
+    whoop: whoop?.recovery ?? null,
+    notesUnseen: (d.notes ?? []).filter((n) => !n.seen).length,
+    idle: last ? daysSince >= IDLE_DAYS : false,
+    never: !last,
+    weeks,
+  };
+}
+
+/* ---------------- loading ---------------- */
+async function loadAll() {
+  state.loading = true; state.error = null; render();
+  let list;
+  try { list = await store.listMembers(); } catch { state.loading = false; state.error = 'noaccess'; render(); return; }
+  role = list.scope === 'assigned' ? 'admin' : 'super';
+  roles = role === 'super' ? await store.getRoles().catch(() => null) : null;
+  members = await mapLimit(list, 4, async (m) => {
+    try { const d = await store.loadMember(m.uid); return { ...m, d, s: summarize(m, d) }; } catch (err) { return { ...m, d: null, s: null, err: String(err?.message ?? err) }; }
+  });
+  state.loading = false;
+  render();
+}
+
+/* ---------------- routing (#overview, #members, #member=uid, #admins) ---------------- */
+function readHash() {
+  const h = location.hash.slice(1);
+  if (h.startsWith('member=')) { state.view = 'detail'; state.detail = decodeURIComponent(h.slice(7)); }
+  else { state.view = ['members', 'admins'].includes(h) ? h : 'overview'; state.detail = null; }
+}
+const go = (h) => { if (location.hash !== `#${h}`) location.hash = h; else { readHash(); render(); } };
+window.addEventListener('hashchange', () => { readHash(); render(); window.scrollTo(0, 0); });
+
+/* ---------------- views ---------------- */
+function render() {
+  if (!store) return;
+  if (!store.user) { renderLogin(); return; }
+  if (state.error === 'noaccess') {
+    app.innerHTML = `<div class="login"><div class="card" style="max-width:420px">
+      <h1 style="margin:0 0 6px;font-size:20px">This dashboard is for admins</h1>
+      <p class="muted">You’re signed in as ${esc(store.user.email)}, which isn’t an admin. Ask the owner to make you one.</p>
+      ${store.mode === 'cloud' ? '<button class="btn" data-act="signout">Sign out</button>' : ''} <a class="btn" href="../">Open the app</a></div></div>`;
+    return;
+  }
+  const idle = members.filter((m) => m.s?.idle).length;
+  const nav = (id, label, count = '') => `<button class="nav-btn" data-go="${id}" ${state.view === id || (id === 'members' && state.view === 'detail') ? 'aria-current="page"' : ''}>${label}${count !== '' ? `<span class="count">${count}</span>` : ''}</button>`;
+  app.innerHTML = `<div class="shell">
+    <aside class="side">
+      <div class="brand"><img src="../icons/icon.svg" alt=""><div>Life Tracker<small>Admin</small></div></div>
+      ${nav('overview', 'Overview')}
+      ${nav('members', 'Members', members.length || '')}
+      ${role === 'super' ? nav('admins', 'Admins', Object.keys(roles?.admins ?? {}).length || '') : ''}
+      <a class="nav-btn" href="../" target="_blank" rel="noopener">Open the app ↗</a>
+      <div class="side-foot"><span class="role">${role === 'super' ? 'Super admin' : 'Admin'}</span><br>${esc(store.user.email)}
+        <br><button class="link" data-act="refresh">Refresh data</button>${store.mode === 'cloud' ? ' · <button class="link" data-act="signout">Sign out</button>' : ''}
+        ${idle ? `<br><span style="color:#ff7b7b">${plural(idle, 'member')} inactive ${IDLE_DAYS}+ days</span>` : ''}</div>
+    </aside>
+    <main class="main">${state.loading ? '<div class="empty">Loading members…</div>' : state.view === 'members' ? membersView() : state.view === 'detail' ? detailView() : state.view === 'admins' && role === 'super' ? adminsView() : overviewView()}</main>
+  </div>`;
+}
+
+function renderLogin(message = '') {
+  app.innerHTML = `<div class="login"><form id="login-form" novalidate>
+    <h1>Life Tracker Admin</h1><p class="muted" style="margin:0 0 8px">Sign in with your Life Tracker account.</p>
+    <input name="email" type="email" autocomplete="username" placeholder="Email" required>
+    <input name="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <p class="error">${esc(message)}</p>
+    <button class="btn primary" type="submit">Sign in</button></form></div>`;
+  const form = document.getElementById('login-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { await store.signIn(form.email.value.trim(), form.password.value); } catch (err) { renderLogin(/password|credential|user/i.test(err?.code ?? '') ? 'Wrong email or password.' : String(err?.message ?? err)); }
+  });
+}
+
+function bars(weeks) {
+  const max = Math.max(1, ...weeks.map((w) => w.n));
+  return `<div class="bars" style="grid-template-columns:repeat(${weeks.length},1fr)">${weeks.map((w, i) => `<div class="bar ${i === weeks.length - 1 ? 'now' : ''}" title="Week of ${esc(fmtDate(w.start))}: ${w.n}"><em>${w.n || ''}</em><i style="height:${(w.n / max) * 100}%"></i></div>`).join('')}</div>
+    <div class="bar-labels" style="grid-template-columns:repeat(${weeks.length},1fr)">${weeks.map((w, i) => `<span>${i % 2 === weeks.length % 2 ? '' : esc(fmtDate(w.start))}</span>`).join('')}</div>`;
+}
+
+function whoRow(m, sub) {
+  return `<div class="who"><div class="avatar">${esc(memberName(m.email)[0])}</div><div style="min-width:0"><b>${esc(memberName(m.email))}</b><small>${esc(sub ?? m.email)}</small></div></div>`;
+}
+
+function overviewView() {
+  const ok = members.filter((m) => m.s);
+  const trained = ok.filter((m) => m.s.week > 0).length;
+  const idle = ok.filter((m) => m.s.idle);
+  const never = ok.filter((m) => m.s.never);
+  const noCoach = role === 'super' ? members.filter((m) => !coachOf(m)) : [];
+  const weeks = Array.from({ length: 12 }, (_, i) => ({ start: ok[0]?.s.weeks[i]?.start ?? 0, n: sum(ok, (m) => m.s.weeks[i]?.n ?? 0) }));
+  if (!ok.length) weeks.forEach((w, i) => { const s = startOfWeek(); s.setDate(s.getDate() - (11 - i) * 7); w.start = s.getTime(); });
+  const attention = [...idle.sort((a, b) => b.s.daysSince - a.s.daysSince), ...never].slice(0, 8);
+  const active = [...ok].filter((m) => m.s.week > 0).sort((a, b) => b.s.week - a.s.week || b.s.minutesWeek - a.s.minutesWeek).slice(0, 6);
+  return `<div class="page-head"><div><h1>Overview</h1><p>${role === 'super' ? 'Everyone in Life Tracker' : 'Your members'} · this week since Monday</p></div></div>
+    ${role === 'super' && roles === null ? '<div class="notice">⚠ The admin rules aren’t live in Firebase yet, so admins can’t be managed here.</div>' : ''}
+    <div class="grid stats">
+      <div class="card stat click" data-filter="all"><b class="num">${members.length}</b><span>Members</span></div>
+      <div class="card stat"><b class="num">${trained}</b><span>Trained this week</span></div>
+      <div class="card stat click ${idle.length ? 'bad' : ''}" data-filter="idle"><b class="num">${idle.length}</b><span>No workout ${IDLE_DAYS}+ days</span></div>
+      <div class="card stat click ${never.length ? 'warn' : ''}" data-filter="never"><b class="num">${never.length}</b><span>Never trained</span></div>
+      ${role === 'super' ? `<div class="card stat click ${noCoach.length ? 'warn' : ''}" data-filter="nocoach"><b class="num">${noCoach.length}</b><span>No coach</span></div>` : ''}
+      <div class="card stat"><b class="num">${sum(ok, (m) => m.s.week)}</b><span>Workouts this week</span></div>
+    </div>
+    <div class="grid two">
+      <div class="card"><h2>Needs a nudge</h2>${attention.length ? attention.map((m) => `<div class="list-row click" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, m.s.never ? 'No workouts yet' : `Last workout ${ago(m.s.lastWorkout)}`)}</div>${m.s.never ? '<span class="chip">Never</span>' : `<span class="chip bad">${m.s.daysSince} days</span>`}</div>`).join('') : '<div class="empty">Everyone trained in the last 5 days 🎉</div>'}</div>
+      <div class="card"><h2>Most active this week</h2>${active.length ? active.map((m) => `<div class="list-row click" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, `${m.s.minutesWeek} min`)}</div><span class="chip ok">${plural(m.s.week, 'workout')}</span></div>`).join('') : '<div class="empty">No workouts yet this week.</div>'}</div>
+    </div>
+    <div class="card" style="margin-top:14px"><h2>Workouts per week · all your members</h2>${bars(weeks)}</div>`;
+}
+
+/* ---------------- members table ---------------- */
+const COLS = [
+  ['name', 'Member'], ['coach', 'Coach'], ['lastSeen', 'Opened app'], ['lastWorkout', 'Last workout'], ['week', 'This week'],
+  ['month', 'This month'], ['minutesWeek', 'Minutes (week)'], ['kg', 'Weight'], ['sleep', 'Sleep (7 d)'], ['whoop', 'WHOOP'],
+];
+const sortVal = (m, k) => (k === 'name' ? memberName(m.email).toLowerCase() : k === 'coach' ? (coachOf(m) ?? '~').toLowerCase() : k === 'lastSeen' ? m.lastSeen || 0 : m.s?.[k] ?? -1);
+function filtered() {
+  const q = state.q.trim().toLowerCase();
+  return members.filter((m) => {
+    if (q && !`${memberName(m.email)} ${m.email}`.toLowerCase().includes(q)) return false;
+    if (state.filter === 'idle' && !m.s?.idle) return false;
+    if (state.filter === 'never' && !m.s?.never) return false;
+    if (state.filter === 'nocoach' && coachOf(m)) return false;
+    if (state.coach && coachOf(m) !== state.coach) return false;
+    return true;
+  }).sort((a, b) => { const x = sortVal(a, state.sort.key); const y = sortVal(b, state.sort.key); return (x < y ? -1 : x > y ? 1 : 0) * state.sort.dir; });
+}
+function membersView() {
+  const rows = filtered();
+  const cols = COLS.filter(([k]) => role === 'super' || k !== 'coach');
+  const coaches = [...new Set(Object.values(roles?.admins ?? {}).map((a) => a.name))];
+  const chip = (f, label) => `<button class="fchip" data-filter="${f}" aria-pressed="${state.filter === f}">${label}</button>`;
+  const sel = state.selected.size;
+  return `<div class="page-head"><div><h1>Members</h1><p>${plural(rows.length, 'member')} shown · click a row for details · Money is never shown</p></div>
+      <button class="btn" data-act="csv">⬇ Export CSV</button></div>
+    <div class="toolbar">
+      <input class="search" id="q" type="search" placeholder="Search name or email" value="${esc(state.q)}">
+      ${chip('all', 'All')}${chip('idle', `No workout ${IDLE_DAYS}+ days`)}${chip('never', 'Never trained')}${role === 'super' ? chip('nocoach', 'No coach') : ''}
+      ${role === 'super' && coaches.length ? `<select class="fchip" id="coach-filter"><option value="">All coaches</option>${coaches.map((c) => `<option ${state.coach === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>` : ''}
+    </div>
+    ${sel ? `<div class="bulk"><b>${plural(sel, 'member')} selected</b>
+      <button class="btn" data-act="bulk-note">✉ Send a note</button><button class="btn" data-act="bulk-routine">⇪ Share a routine</button>
+      <button class="link" data-act="clear-sel">Clear</button></div>` : ''}
+    <div class="table-wrap"><table>
+      <thead><tr><th><input type="checkbox" data-sel="all" ${rows.length && rows.every((m) => state.selected.has(m.uid)) ? 'checked' : ''} aria-label="Select all shown"></th>
+        ${cols.map(([k, l]) => `<th class="${['week', 'month', 'minutesWeek', 'kg', 'sleep', 'whoop'].includes(k) ? 'right' : ''}"><button data-sort="${k}" ${state.sort.key === k ? `aria-sort="${state.sort.dir > 0 ? 'ascending' : 'descending'}"` : ''}>${l}${state.sort.key === k ? (state.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}</tr></thead>
+      <tbody>${rows.map((m) => {
+        const s = m.s;
+        const cell = {
+          name: whoRow(m),
+          coach: coachOf(m) ? `<span class="chip coach">${esc(coachOf(m))}</span>` : '<span class="faint">No coach</span>',
+          lastSeen: esc(ago(m.lastSeen)),
+          lastWorkout: !s ? '<span class="faint">couldn’t load</span>' : s.never ? '<span class="faint">Never</span>' : s.idle ? `<span class="chip bad">${s.daysSince} days ago</span>` : esc(ago(s.lastWorkout)),
+          week: s?.week ?? '–', month: s?.month ?? '–', minutesWeek: s?.minutesWeek ?? '–',
+          kg: s?.kg != null ? `${fmtKg(s.kg)} kg${s.kgChange != null ? ` <span class="faint">${s.kgChange > 0 ? '+' : ''}${s.kgChange}</span>` : ''}` : '–',
+          sleep: s?.sleep != null ? `${s.sleep} h` : '–',
+          whoop: s?.whoop != null ? `${s.whoop}%` : '–',
+        };
+        return `<tr class="${s?.idle ? 'idle' : ''}" data-member="${esc(m.uid)}"><td><input type="checkbox" data-sel="${esc(m.uid)}" ${state.selected.has(m.uid) ? 'checked' : ''} aria-label="Select ${esc(memberName(m.email))}"></td>
+          ${cols.map(([k]) => `<td class="${['week', 'month', 'minutesWeek', 'kg', 'sleep', 'whoop'].includes(k) ? 'right num' : ''}">${cell[k]}</td>`).join('')}</tr>`;
+      }).join('') || `<tr><td colspan="${cols.length + 1}"><div class="empty">No members match.</div></td></tr>`}</tbody>
+    </table></div>`;
+}
+
+/* ---------------- one member ---------------- */
+function detailView() {
+  const m = members.find((x) => x.uid === state.detail);
+  if (!m) return '<button class="btn back" data-go="members">← Members</button><div class="empty">Member not found.</div>';
+  const s = m.s; const d = m.d;
+  if (!s) return `<button class="btn back" data-go="members">← Members</button><div class="empty">Couldn’t load ${esc(memberName(m.email))}: ${esc(m.err)}</div>`;
+  const routines = Object.fromEntries((d.routines ?? []).map((r) => [r.id, r.name]));
+  const plan = d.settings?.plan ?? {};
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const planText = plan.mode === 'rotation'
+    ? `Rotation: ${(plan.order ?? []).map((id) => routines[id]).filter(Boolean).join(' → ') || 'not set'}`
+    : days.map((dd, i) => `${dd}: ${plan.days?.[i] === 'rest' ? 'Rest' : routines[plan.days?.[i]] ?? '–'}`).join(' · ');
+  const notes = [...(d.notes ?? [])].sort((a, b) => b.at - a.at).slice(0, 8);
+  return `<button class="btn back" data-go="members">← Members</button>
+    <div class="detail-head"><div class="avatar">${esc(memberName(m.email)[0])}</div>
+      <div><h1>${esc(memberName(m.email))}</h1><div class="muted">${esc(m.email)} · opened the app ${esc(ago(m.lastSeen))}${role === 'super' ? ` · ${coachOf(m) ? `<span class="chip coach">Coach: ${esc(coachOf(m))}</span>` : '<span class="chip">No coach</span>'}` : ''}</div></div>
+      <div class="actions"><button class="btn primary" data-act="note-one" data-uid="${esc(m.uid)}">✉ Write a note</button><button class="btn" data-act="routine-one" data-uid="${esc(m.uid)}">⇪ Share a routine</button></div></div>
+    <div class="grid stats">
+      <div class="card stat ${s.idle ? 'bad' : ''}"><b>${s.never ? 'Never' : esc(ago(s.lastWorkout))}</b><span>Last workout</span></div>
+      <div class="card stat"><b class="num">${s.week}</b><span>Workouts this week</span></div>
+      <div class="card stat"><b class="num">${s.month}</b><span>Workouts this month</span></div>
+      <div class="card stat"><b class="num">${s.sets30}</b><span>Working sets (30 days)</span></div>
+      <div class="card stat"><b class="num">${s.kg != null ? `${fmtKg(s.kg)} kg` : '–'}</b><span>Weight${s.kgChange != null ? ` · ${s.kgChange > 0 ? '+' : ''}${s.kgChange} kg this week` : ''}</span></div>
+      <div class="card stat"><b class="num">${s.sleep != null ? `${s.sleep} h` : '–'}</b><span>Sleep (7-day average)</span></div>
+      ${s.whoop != null ? `<div class="card stat"><b class="num">${s.whoop}%</b><span>WHOOP recovery</span></div>` : ''}
+    </div>
+    <div class="card" style="margin-bottom:14px"><h2>Workouts per week</h2>${bars(s.weeks)}</div>
+    <div class="grid two">
+      <div class="card"><h2>Recent workouts</h2>${s.done.slice(0, 10).map((w) => `<div class="list-row"><div class="grow"><b>${esc(w.routine || (w.muscles ?? []).join(' · ') || w.type)}</b><div class="faint small">${esc(new Date(w.at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }))}</div></div>
+          <span class="muted num">${w.minutes ?? 0} min${w.type === 'Gym' ? ` · ${plural(sum(w.exercises ?? [], (e) => workSets(e).length), 'set')}` : ''}</span></div>`).join('') || '<div class="empty">No workouts yet.</div>'}</div>
+      <div class="grid" style="align-content:start">
+        <div class="card"><h2>Plan</h2><div class="muted">${esc(planText)}</div></div>
+        <div class="card"><h2>Coach notes</h2>${notes.map((n) => `<div class="note-row"><div>${esc(n.text)}</div><div class="faint small">${esc(n.from ?? '')} · ${esc(ago(n.at))} · ${n.seen ? '<span style="color:#5ed15e">Seen ✓</span>' : 'Not seen yet'}</div></div>`).join('') || '<div class="faint">No notes yet.</div>'}</div>
+      </div>
+    </div>`;
+}
+
+/* ---------------- admins (super admin only) ---------------- */
+function adminsView() {
+  if (roles === null) return '<div class="page-head"><div><h1>Admins</h1></div></div><div class="notice">⚠ The admin rules aren’t live in Firebase yet. Paste them in Firebase → Firestore → Rules, then refresh.</div>';
+  const admins = Object.entries(roles.admins ?? {});
+  const supers = roles.supers ?? [];
+  const nameOf = (uid) => (uid === store.user.uid ? `${memberName(store.user.email)} (you)` : members.find((m) => m.uid === uid) ? memberName(members.find((m) => m.uid === uid).email) : roles.admins?.[uid]?.name ?? 'Unknown');
+  return `<div class="page-head"><div><h1>Admins</h1><p>Admins see only the members you give them: read only, edit their plan, send notes, never their Money.</p></div>
+      <button class="btn primary" data-act="admin-add">+ Make someone an admin</button></div>
+    <div class="grid two">
+      <div class="card"><h2>Admins</h2>${admins.map(([uid, a]) => `<div class="list-row"><div class="grow">${whoRow({ email: a.email ?? a.name }, plural((a.members ?? []).length, 'member'))}</div>
+          <button class="btn" data-act="admin-members" data-uid="${esc(uid)}">Members</button><button class="btn danger" data-act="admin-remove" data-uid="${esc(uid)}">Remove</button></div>`).join('') || '<div class="empty">No admins yet.</div>'}</div>
+      <div class="card"><h2>Super admins</h2>
+        <div class="list-row"><div class="grow">${whoRow({ email: store.user.email }, 'Owner · can’t be removed')}</div><span class="chip coach">Super admin</span></div>
+        ${supers.filter((u) => u !== store.user.uid).map((uid) => `<div class="list-row"><div class="grow"><b>${esc(nameOf(uid))}</b></div><button class="btn danger" data-act="super-remove" data-uid="${esc(uid)}">Remove</button></div>`).join('')}
+        <p class="faint small" style="margin:12px 0">A super admin sees everyone and can change admins. Give this only to people you fully trust.</p>
+        <button class="btn" data-act="super-add">+ Add a super admin</button></div>
+    </div>`;
+}
+
+/* ---------------- modals ---------------- */
+function modal(html, onSubmit) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `<div class="modal-bg" data-close><form class="modal" novalidate>${html}<div class="row-end"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${onSubmit.label}</button></div></form></div>`;
+  const form = root.querySelector('form');
+  root.querySelector('.modal-bg').addEventListener('click', (e) => { if (e.target.closest('[data-close]') && (e.target === e.currentTarget || e.target.matches('button[data-close]'))) root.innerHTML = ''; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    const ok = await onSubmit.run(form).catch((err) => { toast(String(err?.message ?? err), true); return false; });
+    if (ok !== false) root.innerHTML = ''; else btn.disabled = false;
+  });
+  form.querySelector('textarea, select, input')?.focus();
+}
+const pickList = (people, checked, type = 'checkbox') => `<div class="pick-list">${people.map((m) => `<label class="pick"><input type="${type}" name="pick" value="${esc(m.uid)}" ${checked.includes(m.uid) ? 'checked' : ''}>
+  <div class="grow">${m.self ? '<div class="who"><div class="avatar">Y</div><div><b>You</b><small>Your own training</small></div></div>' : whoRow(m, coachOf(m) ? `Coach: ${coachOf(m)}` : m.email)}</div></label>`).join('') || '<div class="empty">Nobody to pick.</div>'}</div>`;
+
+function noteModal(uids) {
+  modal(`<h2>Send a note</h2><p>To ${uids.length === 1 ? esc(memberName(members.find((m) => m.uid === uids[0])?.email)) : plural(uids.length, 'member')}. It shows at the top of their Today until they tap Got it.</p>
+    <textarea name="text" maxlength="300" placeholder="e.g. Great week! Add 2.5 kg to squats on Monday."></textarea>`, {
+    label: 'Send',
+    run: async (form) => {
+      const text = form.text.value.trim().slice(0, 300);
+      if (!text) { toast('Write the note first', true); return false; }
+      const note = { text, at: Date.now(), from: myName(), seen: false };
+      const res = await Promise.allSettled(uids.map((uid) => store.memberWrite(uid, 'set', 'notes', makeId(), note)));
+      const bad = res.filter((r) => r.status === 'rejected');
+      if (bad.length) toast(`Sent to ${uids.length - bad.length} of ${uids.length}. ${/permission/i.test(String(bad[0].reason?.code ?? bad[0].reason)) ? 'The database refused some.' : String(bad[0].reason?.message ?? '')}`, true);
+      else toast(`Note sent to ${plural(uids.length, 'member')}`);
+      state.selected.clear();
+      await reloadSome(uids);
+      return true;
+    },
+  });
+}
+
+function routineModal(uids) {
+  const mine = [...(store.data.routines ?? [])].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  if (!mine.length) { toast('You have no routines to share yet. Make one in the app first.', true); return; }
+  modal(`<h2>Share a routine</h2><p>Copies one of your routines to ${plural(uids.length, 'member')}. Sharing again later updates their copy.</p>
+    <select name="rid">${mine.map((r) => `<option value="${esc(r.id)}">${esc(r.name)} · ${plural((r.exercises ?? []).length, 'exercise')}</option>`).join('')}</select>`, {
+    label: 'Share',
+    run: async (form) => {
+      const r = mine.find((x) => x.id === form.rid.value);
+      const copy = { name: r.name, exercises: r.exercises, createdAt: Date.now(), sharedAt: Date.now() };
+      const res = await Promise.allSettled(uids.map((uid) => store.memberWrite(uid, 'set', 'routines', r.id, copy)));
+      const bad = res.filter((x) => x.status === 'rejected').length;
+      toast(bad ? `Shared with ${uids.length - bad} of ${uids.length}` : `${r.name} shared with ${plural(uids.length, 'member')}`, bad > 0);
+      state.selected.clear();
+      await reloadSome(uids);
+      return true;
+    },
+  });
+}
+
+async function saveRoles(next, msg) {
+  try { await store.setRoles(next); roles = next; toast(msg); return true; } catch (err) {
+    toast(/permission/i.test(String(err?.code ?? err?.message)) ? 'Firebase refused: are the admin rules live?' : `Couldn’t save: ${err?.message ?? err}`, true);
+    return false;
+  }
+}
+
+function adminMembersModal(adminUid) {
+  const a = roles.admins?.[adminUid];
+  if (!a) return;
+  const people = [
+    ...(store.user.uid !== adminUid ? [{ uid: store.user.uid, email: store.user.email, self: true }] : []),
+    ...members.filter((m) => m.uid !== adminUid),
+  ];
+  modal(`<h2>${esc(a.name)}’s members</h2><p>Tick who ${esc(a.name)} looks after. A member has one coach, so ticking someone moves them from their current coach.</p>${pickList(people, a.members ?? [])}`, {
+    label: 'Save',
+    run: async (form) => {
+      const picked = [...form.querySelectorAll('input[name=pick]:checked')].map((x) => x.value);
+      const before = new Set(a.members ?? []);
+      const admins = {};
+      for (const [uid, x] of Object.entries(roles.admins ?? {})) admins[uid] = { ...x, members: uid === adminUid ? picked : (x.members ?? []).filter((id) => !picked.includes(id)) };
+      if (!(await saveRoles({ ...roles, admins }, `${a.name}: ${plural(picked.length, 'member')}`))) return false;
+      const coach = { uid: adminUid, name: a.name };
+      await Promise.allSettled([...picked.map((id) => store.setCoach(id, coach)), ...[...before].filter((id) => !picked.includes(id)).map((id) => store.setCoach(id, null))]);
+      for (const m of members) { if (picked.includes(m.uid)) m.coach = coach; else if (before.has(m.uid)) m.coach = null; }
+      render();
+      return true;
+    },
+  });
+}
+
+function pickPersonModal(title, text, exclude, onPick) {
+  const people = members.filter((m) => !exclude.includes(m.uid));
+  modal(`<h2>${esc(title)}</h2><p>${esc(text)}</p>${pickList(people, [], 'radio')}`, {
+    label: 'Next',
+    run: async (form) => {
+      const uid = form.querySelector('input[name=pick]:checked')?.value;
+      const m = members.find((x) => x.uid === uid);
+      if (!m) { toast('Pick someone first', true); return false; }
+      return onPick(m);
+    },
+  });
+}
+
+/* ---------------- CSV export ---------------- */
+function exportCsv() {
+  const rows = filtered();
+  const head = ['Name', 'Email', ...(role === 'super' ? ['Coach'] : []), 'Opened app', 'Last workout', 'Workouts this week', 'Workouts this month', 'Minutes this week', 'Weight kg', 'Weight change this week', 'Sleep avg 7d (h)', 'WHOOP recovery %'];
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = rows.map((m) => [memberName(m.email), m.email, ...(role === 'super' ? [coachOf(m) ?? ''] : []), m.lastSeen ? new Date(m.lastSeen).toISOString().slice(0, 10) : '',
+    m.s?.lastWorkout ? new Date(m.s.lastWorkout).toISOString().slice(0, 10) : '', m.s?.week ?? '', m.s?.month ?? '', m.s?.minutesWeek ?? '', m.s?.kg ?? '', m.s?.kgChange ?? '', m.s?.sleep ?? '', m.s?.whoop ?? ''].map(q).join(','));
+  const blob = new Blob([[head.map(q).join(','), ...lines].join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `life-tracker-members-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast(`Exported ${plural(rows.length, 'member')}`);
+}
+
+async function reloadSome(uids) {
+  await Promise.all(uids.map(async (uid) => {
+    const m = members.find((x) => x.uid === uid);
+    if (!m) return;
+    try { m.d = await store.loadMember(uid); m.s = summarize(m, m.d); } catch { /* keep the old copy */ }
+  }));
+  render();
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener('click', async (e) => {
+  const t = e.target;
+  if (t.closest('#modal-root')) return;
+  if (t.matches('input[data-sel]')) {
+    e.stopPropagation();
+    const id = t.dataset.sel;
+    if (id === 'all') { const rows = filtered(); if (t.checked) rows.forEach((m) => state.selected.add(m.uid)); else rows.forEach((m) => state.selected.delete(m.uid)); } else if (t.checked) state.selected.add(id); else state.selected.delete(id);
+    render();
+    return;
+  }
+  const el = t.closest('[data-go],[data-member],[data-filter],[data-sort],[data-act]');
+  if (!el) return;
+  if (el.dataset.go) { go(el.dataset.go); return; }
+  if (el.dataset.filter) { state.filter = el.dataset.filter; state.coach = ''; go('members'); render(); return; }
+  if (el.dataset.sort) { const k = el.dataset.sort; state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : (k === 'name' || k === 'coach' ? 1 : -1) }; render(); return; }
+  if (el.dataset.member && !el.dataset.act) { go(`member=${encodeURIComponent(el.dataset.member)}`); return; }
+  const act = el.dataset.act;
+  const uid = el.dataset.uid;
+  if (act === 'refresh') loadAll();
+  else if (act === 'signout') { await store.signOut(); }
+  else if (act === 'csv') exportCsv();
+  else if (act === 'clear-sel') { state.selected.clear(); render(); }
+  else if (act === 'bulk-note') noteModal([...state.selected]);
+  else if (act === 'bulk-routine') routineModal([...state.selected]);
+  else if (act === 'note-one') noteModal([uid]);
+  else if (act === 'routine-one') routineModal([uid]);
+  else if (act === 'admin-members') adminMembersModal(uid);
+  else if (act === 'admin-add') {
+    pickPersonModal('Make an admin', 'Pick the person. Next you choose which members they look after.', Object.keys(roles?.admins ?? {}), async (m) => {
+      const ok = await saveRoles({ ...roles, admins: { ...(roles.admins ?? {}), [m.uid]: { name: memberName(m.email), email: m.email, members: [] } } }, `${memberName(m.email)} is now an admin`);
+      if (ok) setTimeout(() => adminMembersModal(m.uid), 50);
+      render();
+      return ok;
+    });
+  } else if (act === 'admin-remove') {
+    const a = roles.admins?.[uid];
+    if (!a || !confirm(`Remove ${a.name} as admin? They stop seeing their ${plural((a.members ?? []).length, 'member')}. Their own account stays as it is.`)) return;
+    const admins = { ...roles.admins }; delete admins[uid];
+    if (await saveRoles({ ...roles, admins }, `${a.name} is no longer an admin`)) {
+      await Promise.allSettled((a.members ?? []).map((id) => store.setCoach(id, null)));
+      members.forEach((m) => { if ((a.members ?? []).includes(m.uid)) m.coach = null; });
+      render();
+    }
+  } else if (act === 'super-add') {
+    pickPersonModal('Add a super admin', 'They will see everyone and can change admins. Only pick someone you fully trust.', roles?.supers ?? [], async (m) => {
+      const ok = await saveRoles({ ...roles, supers: [...new Set([...(roles.supers ?? []), m.uid])] }, `${memberName(m.email)} is now a super admin`);
+      render();
+      return ok;
+    });
+  } else if (act === 'super-remove') {
+    if (!confirm('Remove this super admin?')) return;
+    if (await saveRoles({ ...roles, supers: (roles.supers ?? []).filter((x) => x !== uid) }, 'Super admin removed')) render();
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'q') {
+    state.q = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const q = document.getElementById('q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+  }
+});
+document.addEventListener('change', (e) => { if (e.target.id === 'coach-filter') { state.coach = e.target.value; render(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('modal-root').innerHTML = ''; });
+
+/* ---------------- start ---------------- */
+(async () => {
+  readHash();
+  try { store = await createStore(() => {}); } catch (err) { app.innerHTML = `<div class="login"><div class="card">Couldn’t start: ${esc(err?.message ?? err)}</div></div>`; return; }
+  store.watchUser((user) => { if (user) loadAll(); else { members = []; renderLogin(); } });
+})();

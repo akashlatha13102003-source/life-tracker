@@ -1777,3 +1777,6 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .bn-actions .btn { width: auto; margin: 0; padding: 9px 16px; font-size: 14px; }
 .backup-when { display: flex; align-items: flex-start; gap: 6px; margin: -2px 4px 0; line-height: 1.35; }
 .backup-when svg { flex: none; margin-top: 1px; }
+
+/* Settings: link to the admin dashboard looks like the other rows */
+.dash-link { text-decoration: none; color: inherit; }

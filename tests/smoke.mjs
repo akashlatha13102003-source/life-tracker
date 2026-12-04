@@ -477,6 +477,38 @@ await check('This week: "2 of 2 ✓" when the plan is done, "3 ✓ +1 extra" whe
   }
 });
 
+// ---------------------------------------------------------------- admin dashboard
+await check('Admin dashboard: overview, members table, note to many, admins', async () => {
+  const members = [
+    { uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: { workouts: [done('r1', 1, [ex('Bench press', 'Chest', [[60, 8]])])], settings: {} } },
+    { uid: 'm2', email: 'priya@example.com', lastSeen: now, data: { workouts: [done('p1', 8, [ex('Lat pulldown', 'Back', [[40, 10]])])], settings: {} } },
+    { uid: 'm3', email: 'arjun@example.com', lastSeen: now, data: { workouts: [], settings: {} } },
+  ];
+  await seed({ settings: {} });
+  await page.evaluate((m) => { localStorage.setItem('lt-demo-members', JSON.stringify(m)); localStorage.removeItem('lt-demo-roles'); localStorage.removeItem('lt-demo-as'); }, members);
+  await page.goto(`${BASE}/admin/?t=${Date.now()}#overview`);
+  await page.waitForSelector('.stats', { timeout: 15000 }); await sleep(400);
+  const stats = (await page.locator('.stats').innerText()).replace(/\s+/g, ' ');
+  expect(/3 Members/.test(stats) && /1 No workout 5\+ days/.test(stats) && /1 Never trained/.test(stats), `overview: ${stats}`);
+  await page.locator('.nav-btn[data-go="members"]').click(); await sleep(400);
+  expect(await page.locator('tbody tr').count() === 3, 'three rows in the members table');
+  await page.locator('input[data-sel="m2"]').check(); await page.locator('input[data-sel="m3"]').check(); await sleep(200);
+  await page.locator('[data-act="bulk-note"]').click(); await sleep(300);
+  await page.locator('.modal textarea').fill('See you Saturday!');
+  await page.locator('.modal button[type=submit]').click(); await sleep(800);
+  const notes = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members')).map((m) => (m.data.notes ?? []).length));
+  expect(JSON.stringify(notes) === '[0,1,1]', `notes sent to the two selected: ${notes}`);
+  await page.locator('.nav-btn[data-go="admins"]').click(); await sleep(400);
+  await page.locator('[data-act="admin-add"]').click(); await sleep(300);
+  await page.locator('.modal input[name=pick][value="m1"]').check({ force: true });
+  await page.locator('.modal button[type=submit]').click(); await sleep(700);
+  await page.locator('.modal input[name=pick][value="m2"]').check({ force: true });
+  await page.locator('.modal button[type=submit]').click(); await sleep(700);
+  const roles = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-roles')));
+  expect(JSON.stringify(roles.admins.m1.members) === '["m2"]', `admin saved from the dashboard: ${JSON.stringify(roles)}`);
+  await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

@@ -4960,7 +4960,12 @@ function settingsSheet() {
       <div class="tile-icon" style="--c:var(--train)">${icon('people', 19)}</div>
       <div class="row-main"><div class="row-title">Members console</div>
         <div class="row-sub">${role === 'admin' ? `Your ${plural(memberList?.length ?? 0, 'member')}` : memberList ? `Super admin · ${plural(memberList.length, 'member')}` : 'See everyone'} · Money stays private</div></div>
-      <span class="faint">${icon('right', 18)}</span></button>` : store.mode === 'cloud' ? `<span class="label">Privacy</span>
+      <span class="faint">${icon('right', 18)}</span></button>
+    <a class="row card press dash-link" href="./admin/" target="_blank" rel="noopener" style="padding:14px 16px">
+      <div class="tile-icon" style="--c:var(--water)">${icon('screen', 19)}</div>
+      <div class="row-main"><div class="row-title">Admin dashboard</div>
+        <div class="row-sub">Best on a laptop · tables, notes to many, export</div></div>
+      <span class="faint">${icon('right', 18)}</span></a>` : store.mode === 'cloud' ? `<span class="label">Privacy</span>
     <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner${store.data.coach?.name ? ` and your coach` : ''} can see your workouts, sleep, weight, goals and plans to help you train, and can leave you short notes. Your <b>Money</b> section stays private.</p></section>` : ''}
     ${!viewing && store.data.coach?.name ? `<span class="label">Your coach</span>
     <section class="card row coach-card"><div class="avatar sm">${esc(store.data.coach.name[0])}</div><div class="row-main"><div class="row-title">${esc(store.data.coach.name)}</div><div class="row-sub">Looks after your training and can leave you notes</div></div></section>` : ''}
