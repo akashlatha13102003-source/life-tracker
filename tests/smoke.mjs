@@ -358,32 +358,32 @@ await check('Members console: inactive members flagged and on top', async () => 
 });
 
 // ---------------------------------------------------------------- coach notes
-await check('Coach notes: admin sends, refusal is handled, member taps Got it', async () => {
+await check('Coach chat: admin sends from a member view, refusal is handled, member taps Got it', async () => {
   await openMembers();
   await act('member-view', { uid: 'm2' }); await sleep(800);
   expect(!/secret|999/.test(await page.locator('main').innerText()), 'member Money stays hidden');
-  await page.locator('[data-action="note-write"]').click(); await sleep(400);
-  await page.locator('#sheet-root textarea[name=text]').fill('Great bench this week! Add 2.5 kg next time.');
-  await page.locator('#sheet-root button[type=submit]').click(); await sleep(800);
-  const saved = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).find((m) => m.uid === 'm2').data.notes, DEMO);
-  expect(saved?.length === 1 && saved[0].seen === false && /Add 2\.5 kg/.test(saved[0].text), `note saved for Ben: ${JSON.stringify(saved)}`);
-  expect(/Not seen yet/.test(await page.locator('main').innerText()), 'admin sees it as not seen yet');
+  await page.locator('[data-action="cchat-member"]').click(); await sleep(600);
+  await page.locator('#cchat-form textarea').fill('Great bench this week! Add 2.5 kg next time.');
+  await page.locator('#cchat-form button[type=submit]').click(); await sleep(800);
+  const saved = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).find((m) => m.uid === 'm2').data.messages, DEMO);
+  expect(saved?.length === 1 && saved[0].role === 'coach' && saved[0].seen === false && /Add 2\.5 kg/.test(saved[0].text), `message saved for Ben: ${JSON.stringify(saved)}`);
+  expect(/Sent/.test(await page.locator('#cchat-list').innerText()), 'shows as sent');
   // The database refuses (here: member gone) → clear message and a Problems log entry, no crash.
   await page.evaluate((k) => localStorage.setItem(k, '[]'), DEMO);
-  await page.locator('[data-action="note-write"]').click(); await sleep(400);
-  await page.locator('#sheet-root textarea[name=text]').fill('Second note');
-  await page.locator('#sheet-root button[type=submit]').click(); await sleep(800);
-  expect(/Couldn’t send the note/.test(await page.locator('#toast').innerText()), 'error toast shown');
+  await page.locator('#cchat-form textarea').fill('Second message');
+  await page.locator('#cchat-form button[type=submit]').click(); await sleep(800);
+  expect(/Couldn’t send/.test(await page.locator('#toast').innerText()), 'error toast shown');
   const probs = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-problems') ?? '[]'));
-  expect(probs.some((x) => x.where === 'Coach note'), 'logged to the Problems log');
+  expect(probs.some((x) => x.where === 'Chat'), 'logged to the Problems log');
   await page.evaluate(() => localStorage.removeItem('lt-problems'));
-  // Member side: the note shows on Today until "Got it".
-  await seed({ notes: [{ id: 'n1', text: 'Great bench this week! Add 2.5 kg next time.', at: now - 3600e3, from: 'Coach', seen: false }], settings: {} });
+  await page.locator('[data-cchat="close"]').click(); await sleep(400);
+  // Member side: the message shows on Today until "Got it".
+  await seed({ coach: { uid: 'c1', name: 'Bharat' }, messages: [{ id: 'x1', text: 'Great bench this week! Add 2.5 kg next time.', at: now - 3600e3, by: 'c1', name: 'Bharat', role: 'coach', seen: false }], settings: {} });
   const card = page.locator('.note-card');
-  expect(await card.count() === 1 && /Add 2\.5 kg/.test(await card.innerText()), 'note card on Today');
-  await card.locator('[data-action="note-seen"]').click(); await sleep(500);
+  expect(await card.count() === 1 && /Message from Bharat/.test(await card.innerText()), 'message card on Today');
+  await card.locator('[data-action="cchat-seen"]').click(); await sleep(500);
   const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
-  expect(d.notes[0].seen === true && await page.locator('.note-card').count() === 0, 'marked seen and hidden');
+  expect(d.messages[0].seen === true && await page.locator('.note-card').count() === 0, 'marked seen and hidden');
 });
 
 // ---------------------------------------------------------------- weekly backup reminder
@@ -496,8 +496,8 @@ await check('Admin dashboard: overview, members table, note to many, admins', as
   await page.locator('[data-act="bulk-note"]').click(); await sleep(300);
   await page.locator('.modal textarea').fill('See you Saturday!');
   await page.locator('.modal button[type=submit]').click(); await sleep(800);
-  const notes = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members')).map((m) => (m.data.notes ?? []).length));
-  expect(JSON.stringify(notes) === '[0,1,1]', `notes sent to the two selected: ${notes}`);
+  const notes = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members')).map((m) => (m.data.messages ?? []).length));
+  expect(JSON.stringify(notes) === '[0,1,1]', `messages sent to the two selected: ${notes}`);
   await page.locator('.nav-btn[data-go="admins"]').click(); await sleep(400);
   await page.locator('[data-act="admin-add"]').click(); await sleep(300);
   await page.locator('.modal input[name=pick][value="m1"]').check({ force: true });
@@ -549,31 +549,39 @@ await check('Admin dashboard: muscles this week, edit a member’s routine and p
   await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
 });
 
-await check('Coach note: member replies from Today', async () => {
-  await seed({ settings: {}, notes: [{ id: 'n1', text: 'Add 2.5 kg to bench', at: now - 3600e3, from: 'Bharat', seen: false }] });
-  await page.locator('[data-action="note-reply"]').click(); await sleep(500);
-  await page.locator('.sheet textarea[name=text]').fill('Thanks, will do!');
-  await page.locator('.sheet button[type=submit], .sheet .sheet-save').first().click(); await sleep(600);
-  const n = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).notes[0], KEY);
-  expect(n.reply === 'Thanks, will do!' && n.seen === true && n.replyAt > 0, `reply saved: ${JSON.stringify(n)}`);
-  expect(await page.locator('.note-card').count() === 0, 'note card leaves Today after the reply');
+await check('Chat: member opens it from Today, replies, coach message marked read', async () => {
+  await seed({ settings: {}, coach: { uid: 'c1', name: 'Bharat' }, notes: [{ id: 'n1', text: 'Add 2.5 kg to bench', at: now - 7200e3, from: 'Bharat', seen: true }],
+    messages: [{ id: 'x1', text: 'Legs tomorrow?', at: now - 3600e3, by: 'c1', name: 'Bharat', role: 'coach', seen: false }] });
+  await page.locator('.note-card [data-action="cchat-open"]').click(); await sleep(600);
+  const list = await page.locator('#cchat-list').innerText();
+  expect(/Add 2\.5 kg to bench/.test(list) && /Legs tomorrow\?/.test(list), `old note and new message in one thread: ${list}`);
+  await page.locator('#cchat-form textarea').fill('Yes, legs it is');
+  await page.locator('#cchat-form button[type=submit]').click(); await sleep(600);
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  const mine = d.messages.find((m) => m.role === 'member');
+  expect(mine?.text === 'Yes, legs it is' && d.messages.find((m) => m.id === 'x1').seen === true, `reply saved, coach message read: ${JSON.stringify(d.messages)}`);
+  await page.locator('[data-cchat="close"]').click(); await sleep(500);
+  expect(await page.locator('.note-card').count() === 0, 'nothing unread on Today');
 });
 
-await check('Coach: replies show on your own Today, and Seen updates while viewing', async () => {
-  const members = [{ uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: { notes: [
-    { id: 'n1', text: 'Shoulders tomorrow', at: now - 3600e3, from: 'Bharat', seen: false },
-    { id: 'n2', text: 'Hi Ravi', at: now - 7200e3, from: 'Bharat', seen: true, reply: 'Hi coach', replyAt: now - 60000 }] } }];
+await check('Chat: coach sees new messages on Today, replies live, Seen shows', async () => {
+  const members = [{ uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: {
+    notes: [{ id: 'n2', text: 'Hi Ravi', at: now - 7200e3, from: 'Bharat', seen: true, reply: 'Hi coach', replyAt: now - 120000 }],
+    messages: [{ id: 'x1', text: 'Can I swap leg day?', at: now - 60000, by: 'm1', name: 'Ravi', role: 'member', seen: false }] } }];
   await openMembers(members);
   await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('.tabbar'); await sleep(1500);
-  expect(/Hi coach/.test(await page.locator('.replies-card').innerText()), 'reply card on Today');
-  await page.locator('.replies-card .reply-item').first().click(); await sleep(1000);
-  await page.evaluate(() => { const all = JSON.parse(localStorage.getItem('lt-demo-members')); all[0].data.notes[0].seen = true; localStorage.setItem('lt-demo-members', JSON.stringify(all)); document.dispatchEvent(new Event('visibilitychange')); });
-  await sleep(800);
-  const sent = (await page.locator('.note-sent').allInnerTexts()).join(' | ').replace(/\s+/g, ' ');
-  expect(/Shoulders tomorrow Seen/.test(sent), `Seen updated while viewing: ${sent}`);
-  await page.locator('[data-action="member-exit"]').first().click(); await sleep(700);
-  await page.locator('[data-action="replies-seen"]').click(); await sleep(600);
-  expect(await page.locator('.replies-card').count() === 0, 'Got it hides the replies card');
+  expect(/Can I swap leg day\?/.test(await page.locator('.replies-card').innerText()), 'new message card on Today');
+  await page.locator('.replies-card .reply-item').first().click(); await sleep(1200);
+  await page.locator('#cchat-form textarea').fill('Sure, Friday');
+  await page.locator('#cchat-form button[type=submit]').click(); await sleep(800);
+  let msgs = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members'))[0].data.messages);
+  expect(msgs.find((m) => m.id === 'x1').seen === true && msgs.some((m) => m.role === 'coach' && m.text === 'Sure, Friday'), `sent and member message read: ${JSON.stringify(msgs)}`);
+  // The member reads it on their phone → "Seen" appears while the chat is open.
+  await page.evaluate(() => { const all = JSON.parse(localStorage.getItem('lt-demo-members')); all[0].data.messages.forEach((m) => { if (m.role === 'coach') m.seen = true; }); localStorage.setItem('lt-demo-members', JSON.stringify(all)); });
+  await sleep(1500);
+  expect(/Seen/.test(await page.locator('#cchat-list').innerText()), 'Seen shows live');
+  await page.locator('[data-cchat="close"]').click(); await sleep(700);
+  expect(await page.locator('.replies-card').count() === 0, 'card gone after reading');
 });
 
 await check('Admin dashboard: replies, personal records, weight and sleep charts', async () => {
@@ -593,7 +601,7 @@ await check('Admin dashboard: replies, personal records, weight and sleep charts
   const main = (await page.locator('.main').innerText()).replace(/\s+/g, ' ');
   expect(/Bench press .*70 kg × 3 .*82 kg ▲ 8%/.test(main), `bench record and progress: ${main.match(/Personal records.{0,160}/)?.[0]}`);
   expect(/-1\.5 kg since/.test(main) && /6\.5 h average · 2 nights logged/.test(main), `weight and sleep summary: ${main.match(/Weight · 90.{0,80}/)?.[0]} | ${main.match(/Sleep · 30.{0,60}/)?.[0]}`);
-  expect(/Ravi replied/.test(main) && /Will do!/.test(main), 'reply under the note on the member page');
+  expect(/Will do!/.test(await page.locator('#dchat-list').innerText()), 'reply in the member chat');
   await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
 });
 

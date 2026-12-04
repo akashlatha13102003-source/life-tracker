@@ -3,14 +3,15 @@
 import { firebaseConfig } from './firebase-config.js';
 
 // notes: short coach notes an admin leaves for a member (shown on the member's Today).
-const COLLECTIONS = ['workouts', 'expenses', 'water', 'goals', 'weights', 'routines', 'exercises', 'checkins', 'whoop', 'notes'];
+// messages: the chat between a member and their coach ({ text, at, by, name, role: 'member' | 'coach', seen }).
+const COLLECTIONS = ['workouts', 'expenses', 'water', 'goals', 'weights', 'routines', 'exercises', 'checkins', 'whoop', 'notes', 'messages'];
 // What the owner can see of a member (Money stays private; the database rules enforce this too).
 const MEMBER_COLLECTIONS = COLLECTIONS.filter((c) => c !== 'expenses');
 const DEFAULT_SETTINGS = { budget: 20000, waterGoal: 3000, trainGoal: 45 };
 const FIREBASE_VERSION = '10.12.2';
 
 const emptyData = () => ({
-  workouts: [], expenses: [], water: [], goals: [], weights: [], routines: [], exercises: [], checkins: [], whoop: [], notes: [], coach: null, settings: { ...DEFAULT_SETTINGS },
+  workouts: [], expenses: [], water: [], goals: [], weights: [], routines: [], exercises: [], checkins: [], whoop: [], notes: [], messages: [], coach: null, settings: { ...DEFAULT_SETTINGS },
 });
 
 // A preview running on this computer (localhost) always uses test mode,
@@ -102,6 +103,13 @@ function localStore(onChange) {
     async loadMemberCol(id, col) {
       const m = demoMembers().find((x) => x.uid === id);
       return Array.isArray(m?.data?.[col]) ? m.data[col] : [];
+    },
+    watchMemberCol(id, col, cb) {
+      let last = '';
+      const tick = () => { const m = demoMembers().find((x) => x.uid === id); const list = Array.isArray(m?.data?.[col]) ? m.data[col] : []; const j = JSON.stringify(list); if (j !== last) { last = j; cb(list); } };
+      tick();
+      const t = setInterval(tick, 1000);
+      return () => clearInterval(t);
     },
     async loadMember(id) {
       const m = demoMembers().find((x) => x.uid === id);
@@ -250,6 +258,10 @@ async function cloudStore(onChange) {
       return F.deleteDoc(ref);
     },
     memberSettings: (id, patch) => F.setDoc(F.doc(db, 'users', id), { settings: patch }, { merge: true }),
+    // Live copy of one collection of a member (the chat). Returns a function that stops it.
+    watchMemberCol(id, col, cb, onErr) {
+      return F.onSnapshot(F.collection(db, 'users', id, col), (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), (err) => { console.error(col, err); onErr?.(err); });
+    },
     // One collection of a member (e.g. their notes), for cheap refreshes.
     async loadMemberCol(id, col) {
       const snap = await F.getDocs(F.collection(db, 'users', id, col));

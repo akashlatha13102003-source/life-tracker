@@ -583,11 +583,11 @@ function todayView() {
     </button>`;
 
   return `
-    ${head(dateLabel, viewing ? memberName(viewing.email) : 'Today', `${isOwner && !viewing ? `<button class="icon-btn press" data-action="members" aria-label="Members console">${icon('people', 20)}</button>` : ''}<button class="icon-btn press chat-btn" data-tab="chat" aria-label="Ask the AI assistant">${icon('spark', 20, 1.9)}</button>${settingsBtn}`)}
+    ${head(dateLabel, viewing ? memberName(viewing.email) : 'Today', `${isOwner && !viewing ? `<button class="icon-btn press" data-action="members" aria-label="Members console">${icon('people', 20)}</button>` : ''}${!viewing && hasChat() ? `<button class="icon-btn press coach-chat-icon" data-action="cchat-open" aria-label="Chat with ${esc(myCoachName())}${unreadFromCoach(store.data).length ? ', new messages' : ''}">${icon('chat', 20, 1.9)}${unreadFromCoach(store.data).length ? '<i class="dot"></i>' : ''}</button>` : ''}<button class="icon-btn press chat-btn" data-tab="chat" aria-label="Ask the AI assistant">${icon('spark', 20, 1.9)}</button>${settingsBtn}`)}
     <div class="stack">
       ${live ? liveBanner(live) : ''}
-      ${coachNotesCard()}
-      ${repliesCard()}
+      ${chatTodayCard()}
+      ${inboxCard()}
       <section class="card hero recovery-card" style="--glow:color-mix(in srgb, ${rec.color} 35%, transparent)">
         <div class="eyebrow">Recovery${rec.whoop ? ' · WHOOP' : ''}</div>
         <div class="dial-wrap">${dial(rec.score / 100, rec.color, { id: 'score' })}
@@ -614,7 +614,7 @@ function todayView() {
         <button class="press" data-action="weight-add" style="--c:var(--goal)">${icon('scale', 16, 2.2)}Weigh in</button>
       </div>`}
 
-      ${coachNotesAdminCard()}
+      ${chatViewingCard()}
       ${weeklyReviewCard()}
       ${thisWeekStrip()}
 
@@ -825,87 +825,239 @@ function thisWeekStrip() {
   </section>`;
 }
 
-/* ---------- Coach notes: an admin leaves a short note, the member sees it on Today ---------- */
-// Saved at users/{member}/notes/{id} as { text, at, from, seen }. Needs the "coach notes" database rule.
+/* ================= Chat: a member and their coach ================= */
+// users/{member}/messages/{id} = { text, at, by, name, role: 'member' | 'coach', seen, seenAt }.
+// Older coach notes (and the member's replies to them) show in the same thread.
+const CHAT_MAX = 1000;
+/** One thread from messages + older notes, oldest first. */
+function chatThread(d) {
+  const items = (d?.messages ?? []).map((m) => ({ id: m.id, kind: 'msg', text: m.text, at: m.at ?? 0, role: m.role === 'coach' ? 'coach' : 'member', name: m.name, by: m.by, seen: !!m.seen, seenAt: m.seenAt }));
+  for (const n of d?.notes ?? []) {
+    items.push({ id: `note-${n.id}`, kind: 'note', noteId: n.id, text: n.text, at: n.at ?? 0, role: 'coach', name: n.from, seen: !!n.seen });
+    if (n.reply) items.push({ id: `reply-${n.id}`, kind: 'reply', noteId: n.id, text: n.reply, at: n.replyAt ?? 0, role: 'member', seen: true });
+  }
+  return items.sort((a, b) => a.at - b.at);
+}
+/** Member side: coach messages and notes not read yet. */
+const unreadFromCoach = (d) => chatThread(d).filter((x) => x.role === 'coach' && !x.seen && x.kind !== 'reply');
+/** Coach side: the member's messages not read yet (+ note replies newer than when you last opened their chat). */
+const chatReadAt = (uid) => store.data.settings?.chatRead?.[uid] ?? store.data.settings?.repliesSeenAt ?? 0;
+const unreadFromMember = (uid, d) => chatThread(d).filter((x) => x.role === 'member' && (x.kind === 'msg' ? !x.seen : x.at > chatReadAt(uid)));
+const myChatName = () => clean(store.data.settings?.name ?? '', 30) || memberName(store.user?.email);
+const myCoachName = () => store.data.coach?.name ?? [...chatThread(store.data)].reverse().find((x) => x.role === 'coach')?.name ?? 'your coach';
+const hasChat = () => !!store.data.coach?.name || chatThread(store.data).length > 0;
 
-const NOTE_MAX = 300;
-const sortedNotes = () => [...(data().notes ?? [])].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+let cchat = null; // the open chat: { uid (member) or null (your own, with your coach), title, sub, d, unsubs }
 
-/** Member: unread notes from the coach, newest first, until they tap "Got it". */
-function coachNotesCard() {
+function openCoachChat(uid = null) {
+  closeCoachChat(true);
+  if (uid) {
+    const m = memberList?.find((x) => x.uid === uid);
+    const cached = memberCache.get(uid) ?? (viewing?.uid === uid ? viewing.data : null);
+    cchat = { uid, title: memberName(m?.email ?? viewing?.email), sub: m?.email ?? '', d: { messages: cached?.messages ?? [], notes: cached?.notes ?? [] }, unsubs: [] };
+    if (store.watchMemberCol) {
+      for (const col of ['messages', 'notes']) {
+        cchat.unsubs.push(store.watchMemberCol(uid, col, (list) => {
+          if (!cchat || cchat.uid !== uid) return;
+          cchat.d[col] = list;
+          const c = memberCache.get(uid); if (c) c[col] = list;
+          if (viewing?.uid === uid) viewing.data[col] = list;
+          markChatRead();
+          inbox[uid] = inboxEntry(uid, cchat.d);
+          drawCoachChat();
+        }, (err) => toast(/permission/i.test(String(err?.code ?? err?.message)) ? 'Chat needs the new Firebase rule. Paste the updated rules in Firebase.' : `Chat couldn’t load: ${err?.message ?? err}`, true)));
+      }
+    }
+    const read = { ...(store.data.settings?.chatRead ?? {}), [uid]: Date.now() };
+    (store._saveSettings ?? store.saveSettings)({ chatRead: read }).catch(() => {});
+  } else {
+    cchat = { uid: null, title: myCoachName() === 'your coach' ? 'Coach' : myCoachName(), sub: 'Your coach', d: null, unsubs: [] };
+  }
+  const root = document.getElementById('cchat-root') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'cchat-root' }));
+  root.innerHTML = `<div class="cchat" role="dialog" aria-modal="true" aria-label="Chat with ${esc(cchat.title)}">
+    <header class="cchat-head">
+      <button type="button" class="icon-btn press" data-cchat="close" aria-label="Close chat">${icon('left', 20)}</button>
+      <div class="avatar sm">${esc((cchat.title || '?')[0])}</div>
+      <div class="row-main"><div class="row-title">${esc(cchat.title)}</div><div class="row-sub">${esc(cchat.sub)}</div></div>
+    </header>
+    <div class="cchat-list" id="cchat-list"></div>
+    <form class="cchat-form" id="cchat-form">
+      <textarea name="text" rows="1" maxlength="${CHAT_MAX}" placeholder="Message" aria-label="Message"></textarea>
+      <button type="submit" class="cchat-send press" aria-label="Send">${icon('up', 20, 2.4)}</button>
+    </form></div>`;
+  document.body.classList.add('cchat-open');
+  drawCoachChat(true);
+  markChatRead();
+  history.pushState({ cchat: true }, '', location.hash);
+}
+
+function closeCoachChat(quiet = false) {
+  if (!cchat) return;
+  cchat.unsubs.forEach((u) => u());
+  if (cchat.uid) {
+    // Everything in this chat is read now.
+    markChatRead();
+    const read = { ...(store.data.settings?.chatRead ?? {}), [cchat.uid]: Date.now() };
+    (store._saveSettings ?? store.saveSettings)({ chatRead: read }).catch(() => {});
+    if (store.data.settings) store.data.settings.chatRead = read;
+    inbox[cchat.uid] = inboxEntry(cchat.uid, cchat.d);
+  }
+  cchat = null;
+  const root = document.getElementById('cchat-root');
+  if (root) root.innerHTML = '';
+  document.body.classList.remove('cchat-open');
+  if (!quiet) render();
+}
+window.addEventListener('popstate', () => { if (cchat) closeCoachChat(); });
+
+const chatDayLabel = (t) => (isToday(t) ? 'Today' : sameDay(t, Date.now() - 86400000) ? 'Yesterday' : new Date(t).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }));
+function drawCoachChat(toBottom = false) {
+  const list = document.getElementById('cchat-list');
+  if (!list || !cchat) return;
+  const coachSide = !!cchat.uid;
+  const items = chatThread(cchat.uid ? cchat.d : store.data);
+  const mine = (x) => (coachSide ? x.role === 'coach' : x.role === 'member');
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  let lastDay = '';
+  const lastMine = [...items].reverse().find(mine);
+  list.innerHTML = items.length ? items.map((x) => {
+    const day = chatDayLabel(x.at);
+    const sep = day !== lastDay ? `<div class="cchat-day">${esc(day)}</div>` : '';
+    lastDay = day;
+    const who = !mine(x) && x.role === 'coach' && x.name ? `<div class="cchat-name">${esc(x.name)}</div>` : coachSide && mine(x) && x.by && x.by !== store.user?.uid && x.name ? `<div class="cchat-name">${esc(x.name)}</div>` : '';
+    const time = new Date(x.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+    return `${sep}<div class="cchat-msg ${mine(x) ? 'mine' : 'theirs'}">${who}<div class="cchat-bubble">${esc(x.text)}</div>
+      <div class="cchat-meta">${esc(time)}${x === lastMine && x.kind !== 'reply' ? (x.seen ? ' · Seen' : ' · Sent') : ''}</div></div>`;
+  }).join('') : `<div class="cchat-empty">${icon('chat', 26, 1.8)}<p>${coachSide ? `Say hi to ${esc(cchat.title)}. They see it on their Today.` : `Message ${esc(cchat.title)} about your training. They see it in their app and dashboard.`}</p></div>`;
+  if (toBottom || nearBottom) list.scrollTop = list.scrollHeight;
+}
+
+/** Marks the other side's messages as read while the chat is open. */
+function markChatRead() {
+  if (!cchat || document.visibilityState !== 'visible') return;
+  const now = Date.now();
+  if (cchat.uid) {
+    for (const x of chatThread(cchat.d)) if (x.kind === 'msg' && x.role === 'member' && !x.seen) {
+      const m = cchat.d.messages.find((y) => y.id === x.id); if (m) { m.seen = true; m.seenAt = now; }
+      store.memberWrite(cchat.uid, 'update', 'messages', x.id, { seen: true, seenAt: now }).catch(() => {});
+    }
+  } else {
+    const save = store._update ?? store.update;
+    for (const x of unreadFromCoach(store.data)) {
+      if (x.kind === 'msg') save('messages', x.id, { seen: true, seenAt: now }).catch(() => {});
+      else if (x.kind === 'note') save('notes', x.noteId, { seen: true, seenAt: now }).catch(() => {});
+    }
+  }
+}
+
+async function sendCoachChat(text) {
+  if (!cchat) return;
+  const id = makeId();
+  const at = Date.now();
+  if (cchat.uid) {
+    const msg = { text, at, by: store.user?.uid ?? '', name: myChatName(), role: 'coach', seen: false };
+    cchat.d.messages = [...cchat.d.messages, { id, ...msg }];
+    drawCoachChat(true);
+    try { await store.memberWrite(cchat.uid, 'set', 'messages', id, msg); } catch (err) {
+      logProblem('Chat', err);
+      if (cchat) { cchat.d.messages = cchat.d.messages.filter((x) => x.id !== id); drawCoachChat(); }
+      toast(/permission|insufficient/i.test(String(err?.code ?? err?.message)) ? 'Couldn’t send: paste the updated rules in Firebase first.' : `Couldn’t send: ${err?.message ?? err}`, true);
+    }
+  } else {
+    const msg = { text, at, by: store.user?.uid ?? '', name: myChatName(), role: 'member', seen: false };
+    try { await (store._set ?? store.set)('messages', id, msg); } catch (err) { logProblem('Chat', err); toast(`Couldn’t send: ${err?.message ?? err}`, true); }
+    drawCoachChat(true);
+  }
+}
+
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'cchat-form') return;
+  e.preventDefault();
+  const ta = e.target.text;
+  const text = String(ta.value ?? '').trim().slice(0, CHAT_MAX);
+  if (!text) return;
+  ta.value = ''; ta.style.height = '';
+  sendCoachChat(text);
+  ta.focus();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches?.('#cchat-form textarea') && e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); e.target.form.requestSubmit(); }
+  if (e.key === 'Escape' && cchat) closeCoachChat();
+});
+document.addEventListener('input', (e) => {
+  if (!e.target.matches?.('#cchat-form textarea')) return;
+  e.target.style.height = 'auto';
+  e.target.style.height = `${Math.min(140, e.target.scrollHeight)}px`;
+});
+document.addEventListener('click', (e) => { if (e.target.closest('[data-cchat="close"]')) { if (history.state?.cchat) history.back(); else closeCoachChat(); } });
+
+/** Member's Today: new messages from the coach. */
+function chatTodayCard() {
   if (viewing) return '';
-  return sortedNotes().filter((n) => !n.seen).slice(0, 3).map((n) => `<section class="card note-card">
-      <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
-        <div class="row-main"><div class="note-from">Note from ${esc(n.from || 'your coach')}</div><div class="row-sub">${esc(fmtAgo(n.at))}</div></div></div>
-      <p class="note-text">${esc(n.text)}</p>
-      <div class="note-actions">
-        <button type="button" class="btn ghost press" data-action="note-reply" data-id="${esc(n.id)}">${icon('chat', 16, 2.2)}Reply</button>
-        <button type="button" class="btn ghost press note-ok" data-action="note-seen" data-id="${esc(n.id)}">${icon('check', 16, 2.4)}Got it</button>
-      </div>
-    </section>`).join('');
-}
-
-/** Member: answer a coach note. The reply is saved on the note itself, which also marks it read. */
-function noteReplySheet(id) {
-  const n = (data().notes ?? []).find((x) => x.id === id);
-  if (!n) return;
-  const coach = n.from || 'your coach';
-  openSheet(`Reply to ${coach}`, `
-    <div class="note-quote">${esc(n.text)}</div>
-    ${field('Your reply', `<textarea name="text" rows="4" maxlength="${NOTE_MAX}" placeholder="e.g. Thanks! Will do on Monday."></textarea>`)}
-    <p class="muted small" style="margin-top:10px">${esc(coach)} sees your reply in the admin dashboard.</p>
-  `, (form, f) => {
-    const text = clean(f.get('text'), NOTE_MAX);
-    if (!text) { toast('Write your reply first', true); return false; }
-    write(store.update('notes', id, { reply: text, replyAt: Date.now(), seen: true, seenAt: n.seenAt ?? Date.now() }), `Reply sent to ${coach}`);
-  }, 'Send reply', 'var(--train)');
-  setTimeout(() => document.querySelector('.sheet textarea[name=text]')?.focus(), 80);
-}
-
-/** Admin, while viewing a member: write a note and see whether earlier ones were read. */
-function coachNotesAdminCard() {
-  if (!viewing) return '';
-  const list = sortedNotes().slice(0, 3);
-  return `<section class="card">
-    <div class="card-head"><div class="row-main"><div class="card-title">Coach notes</div>
-      <div class="card-sub">${esc(memberName(viewing.email))} sees them on Today</div></div></div>
-    ${list.map((n) => `<div class="note-sent"><p>${esc(n.text)}</p>
-      <span class="small ${n.seen ? 'note-seen' : 'faint'}">${n.seen ? `${icon('check', 13, 2.6)}Seen` : 'Not seen yet'} · ${esc(fmtAgo(n.at))}</span>
-      ${n.reply ? `<div class="note-reply"><b>${esc(memberName(viewing.email))} replied</b> · ${esc(fmtAgo(n.replyAt))}<p>${esc(n.reply)}</p></div>` : ''}</div>`).join('')}
-    <button type="button" class="btn tint press" style="--c:var(--train);margin-top:${list.length ? 12 : 0}px" data-action="note-write">${icon('chat', 18, 2.2)}Write a note</button>
+  const unread = unreadFromCoach(store.data);
+  if (!unread.length) return '';
+  const coach = unread.at(-1).name || myCoachName();
+  return `<section class="card note-card">
+    <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
+      <div class="row-main"><div class="note-from">${unread.length === 1 ? `Message from ${esc(coach)}` : `${unread.length} messages from ${esc(coach)}`}</div><div class="row-sub">${esc(fmtAgo(unread.at(-1).at))}</div></div></div>
+    ${unread.slice(-2).map((x) => `<p class="note-text">${esc(x.text)}</p>`).join('')}
+    <div class="note-actions">
+      <button type="button" class="btn ghost press" data-action="cchat-open">${icon('chat', 16, 2.2)}Reply</button>
+      <button type="button" class="btn ghost press note-ok" data-action="cchat-seen">${icon('check', 16, 2.4)}Got it</button>
+    </div>
   </section>`;
 }
 
-function noteSheet() {
-  if (!viewing) return;
-  openSheet(`Note to ${memberName(viewing.email)}`, `
-    ${field('Your note', `<textarea name="text" rows="4" maxlength="${NOTE_MAX}" placeholder="e.g. Great squats this week! Add 2.5 kg next time."></textarea>`)}
-    <p class="muted small" style="margin-top:10px">They’ll see it on their Today screen until they tap “Got it”.</p>
-  `, (form, f) => {
-    const text = clean(f.get('text'), NOTE_MAX);
-    if (!text) { toast('Write a note first', true); return false; }
-    sendNote(text);
-  }, 'Send', 'var(--train)');
-  setTimeout(() => document.querySelector('.sheet textarea[name=text]')?.focus(), 80);
+/** Coach, while viewing a member: their chat, with the latest message. */
+function chatViewingCard() {
+  if (!viewing) return '';
+  const items = chatThread(viewing.data);
+  const last = items.at(-1);
+  const unread = unreadFromMember(viewing.uid, viewing.data).length;
+  return `<section class="card">
+    <div class="card-head"><div class="row-main"><div class="card-title">Chat${unread ? ` <span class="m-chip new">${unread} new</span>` : ''}</div>
+      <div class="card-sub">${last ? `${last.role === 'coach' ? 'You' : esc(memberName(viewing.email))}: ${esc(last.text.length > 70 ? `${last.text.slice(0, 70)}…` : last.text)} · ${esc(fmtAgo(last.at))}` : `No messages with ${esc(memberName(viewing.email))} yet`}</div></div></div>
+    <button type="button" class="btn tint press" style="--c:var(--train);margin-top:12px" data-action="cchat-member" data-uid="${esc(viewing.uid)}">${icon('chat', 18, 2.2)}Open chat</button>
+  </section>`;
 }
 
-async function sendNote(text) {
-  const v = viewing;
-  if (!v) return;
-  const id = makeId();
-  const email = store.user?.email ?? '';
-  const note = { text, at: Date.now(), from: email.includes('@') ? memberName(email) : 'Coach', seen: false };
-  try {
-    await store.memberWrite(v.uid, 'set', 'notes', id, note);
-  } catch (err) {
-    logProblem('Coach note', err);
-    const denied = err?.code === 'permission-denied' || /permission|insufficient/i.test(err?.message ?? '');
-    toast(denied ? 'Couldn’t send: the database rules don’t allow coach notes yet. Add the coach-notes rule in Firebase.' : `Couldn’t send the note: ${err?.message ?? err}`, true);
-    return;
+/* Coach inbox: unread messages from your members (loaded when the app opens, at most once a minute). */
+let inbox = {}; // uid → { unread, last }
+const inboxEntry = (uid, d) => { const items = chatThread(d); return { unread: unreadFromMember(uid, d).length, last: items.filter((x) => x.role === 'member').at(-1) ?? null }; };
+let inboxLoadedAt = 0;
+async function loadInbox(force = false) {
+  if (!isOwner || !memberList?.length || !store.loadMemberCol) return;
+  if (!force && Date.now() - inboxLoadedAt < 60000) return;
+  inboxLoadedAt = Date.now();
+  const next = {};
+  const list = memberList.slice(0, 60);
+  for (let i = 0; i < list.length; i += 6) {
+    await Promise.all(list.slice(i, i + 6).map(async (m) => {
+      try {
+        const [messages, notes] = await Promise.all([store.loadMemberCol(m.uid, 'messages').catch(() => []), store.loadMemberCol(m.uid, 'notes')]);
+        next[m.uid] = inboxEntry(m.uid, { messages, notes });
+      } catch { /* skip that member */ }
+    }));
   }
-  v.data.notes = [...(v.data.notes ?? []), { id, ...note }];
-  toast(`Note sent to ${memberName(v.email)}`);
-  if (viewing?.uid === v.uid) render();
+  const sig = (o) => JSON.stringify(Object.entries(o).map(([k, v]) => [k, v.unread, v.last?.at]));
+  const changed = sig(next) !== sig(inbox);
+  inbox = next;
+  if (changed && !viewing && !cchat) render();
+}
+
+/** Coach's own Today: members who sent you something you haven't opened. */
+function inboxCard() {
+  if (viewing || !isOwner) return '';
+  const rows = Object.entries(inbox).filter(([, v]) => v.unread > 0 && v.last).sort((a, b) => b[1].last.at - a[1].last.at).slice(0, 4);
+  if (!rows.length) return '';
+  const total = sum(rows, ([, v]) => v.unread);
+  return `<section class="card note-card replies-card">
+    <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
+      <div class="row-main"><div class="note-from">${plural(total, 'new message')}</div><div class="row-sub">From your members</div></div></div>
+    ${rows.map(([uid, v]) => { const m = memberList?.find((x) => x.uid === uid); return `<button type="button" class="reply-item press" data-action="cchat-member" data-uid="${esc(uid)}">
+      <div class="reply-who"><b>${esc(memberName(m?.email))}</b> · ${esc(fmtAgo(v.last.at))}${v.unread > 1 ? ` · ${v.unread} new` : ''}</div>
+      <div class="reply-msg">${esc(v.last.text)}</div></button>`; }).join('')}
+  </section>`;
 }
 
 /* ---------- Workout clock with pause ---------- */
@@ -4192,6 +4344,7 @@ function render() {
   const tab = inChat ? TABS[0] : inSession || inLibrary || inExplore ? TABS[1] : (TABS.find((t) => t.id === route) ?? TABS[0]);
   view.innerHTML = inSession ? sessionView() : inLibrary ? libraryView() : inExplore ? exploreView() : inChat ? chatView() : VIEWS[tab.id]();
   renderViewbar();
+  if (cchat && !cchat.uid) { drawCoachChat(); markChatRead(); }
   autoSyncWhoop();
   document.body.classList.toggle('in-session', inSession); document.body.classList.toggle('in-chat', inChat);
   if (inSession) lastActivity = Date.now();
@@ -4964,6 +5117,7 @@ function settingsSheet() {
   const s = settings();
   const user = store.user;
   openSheet('Settings', `
+    ${field('Your name', `<input name="name" maxlength="30" autocomplete="given-name" placeholder="Shown in chat, e.g. ${esc(memberName(user?.email))}" value="${esc(s.name ?? '')}">`)}
     <span class="label">Daily targets</span>
     <div class="field-row">
       ${field('Training (min)', `<input name="trainGoal" inputmode="numeric" value="${esc(s.trainGoal)}">`)}
@@ -4990,7 +5144,7 @@ function settingsSheet() {
       <span class="faint">${icon('right', 18)}</span></a>` : store.mode === 'cloud' ? `<span class="label">Privacy</span>
     <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner${store.data.coach?.name ? ` and your coach` : ''} can see your workouts, sleep, weight, goals and plans to help you train, and can leave you short notes. Your <b>Money</b> section stays private.</p></section>` : ''}
     ${!viewing && store.data.coach?.name ? `<span class="label">Your coach</span>
-    <section class="card row coach-card"><div class="avatar sm">${esc(store.data.coach.name[0])}</div><div class="row-main"><div class="row-title">${esc(store.data.coach.name)}</div><div class="row-sub">Looks after your training and can leave you notes</div></div></section>` : ''}
+    <section class="card row coach-card"><div class="avatar sm">${esc(store.data.coach.name[0])}</div><div class="row-main"><div class="row-title">${esc(store.data.coach.name)}</div><div class="row-sub">Looks after your training · chat any time</div></div><button type="button" class="btn tint press coach-chat-btn" style="--c:var(--train)" data-action="cchat-open">${icon('chat', 16, 2.2)}Chat</button></section>` : ''}
     ${whoopSettings()}
     <span class="label">Body diagrams</span>
     <div class="seg-tabs" role="tablist">${[['male', 'Male'], ['female', 'Female']].map(([v, l]) => `
@@ -5020,7 +5174,7 @@ function settingsSheet() {
     const trainGoal = Math.round(num(f.get('trainGoal')));
     if (!(budget > 0)) { toast('Enter a budget above ₹0', true); return false; }
     if (!(trainGoal >= 5 && trainGoal <= 300)) { toast('Training goal: 5 to 300 min', true); return false; }
-    write(store.saveSettings({ budget, trainGoal }), 'Settings saved');
+    write(store.saveSettings({ budget, trainGoal, name: clean(f.get('name') ?? '', 30) }), 'Settings saved');
   });
 }
 
@@ -5351,9 +5505,10 @@ const ACTIONS = {
   'lib-add-live': (el) => { closeSheet(); addExerciseToSession(el.dataset.name, el.dataset.muscle); go('session'); },
   // Plan
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
-  'note-write': () => noteSheet(),
-  'note-reply': (el) => noteReplySheet(el.dataset.id),
-  'replies-seen': () => write(store.saveSettings({ repliesSeenAt: Date.now() })),
+  'note-reply': () => openCoachChat(),
+  'cchat-open': () => openCoachChat(),
+  'cchat-member': (el) => openCoachChat(el.dataset.uid),
+  'cchat-seen': () => { const now = Date.now(); for (const x of unreadFromCoach(store.data)) write(x.kind === 'msg' ? store.update('messages', x.id, { seen: true, seenAt: now }) : store.update('notes', x.noteId, { seen: true, seenAt: now })); },
   'backup-later': () => write(store.saveSettings({ backupSnooze: Date.now() + BACKUP_EVERY }), 'We’ll remind you next week'),
   'note-seen': (el) => write(store.update('notes', el.dataset.id, { seen: true, seenAt: Date.now() }), 'Thanks! Your coach will see you read it'),
   'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
@@ -5811,54 +5966,15 @@ const visibleMembers = (list) => list.filter((m) => !(hiddenMembers()[m.uid] >= 
 const sameNotes = (a, b) => JSON.stringify((a ?? []).map((n) => [n.id, n.seen, n.reply ?? ''])) === JSON.stringify((b ?? []).map((n) => [n.id, n.seen, n.reply ?? '']));
 async function refreshViewedNotes() {
   const v = viewing;
-  if (!v || !store.loadMemberCol || document.visibilityState !== 'visible') return;
+  if (!v || cchat || !store.loadMemberCol || document.visibilityState !== 'visible') return;
   try {
-    const notes = await store.loadMemberCol(v.uid, 'notes');
-    if (viewing?.uid !== v.uid || sameNotes(notes, v.data.notes)) return;
-    v.data.notes = notes;
+    const [notes, messages] = await Promise.all([store.loadMemberCol(v.uid, 'notes'), store.loadMemberCol(v.uid, 'messages').catch(() => v.data.messages ?? [])]);
+    if (viewing?.uid !== v.uid || (sameNotes(notes, v.data.notes) && sameNotes(messages, v.data.messages))) return;
+    v.data.notes = notes; v.data.messages = messages;
     if (!document.getElementById('sheet-root')?.innerHTML) render();
   } catch { /* keep what's on screen */ }
 }
 setInterval(refreshViewedNotes, 20000);
-
-let memberReplies = []; // [{ uid, email, note }] replies from your members, newest first
-let repliesLoadedAt = 0;
-async function loadReplies(force = false) {
-  if (!isOwner || !memberList?.length || !store.loadMemberCol) return;
-  if (!force && Date.now() - repliesLoadedAt < 60000) return;
-  repliesLoadedAt = Date.now();
-  const since = Date.now() - 14 * 86400000;
-  const out = [];
-  const list = memberList.slice(0, 60);
-  for (let i = 0; i < list.length; i += 6) {
-    await Promise.all(list.slice(i, i + 6).map(async (m) => {
-      try {
-        for (const n of await store.loadMemberCol(m.uid, 'notes')) if (n.reply && (n.replyAt ?? 0) >= since) out.push({ uid: m.uid, email: m.email, note: n });
-      } catch { /* skip that member */ }
-    }));
-  }
-  const before = memberReplies.map((r) => `${r.note.id}${r.note.replyAt}`).join();
-  memberReplies = out.sort((a, b) => b.note.replyAt - a.note.replyAt);
-  if (memberReplies.map((r) => `${r.note.id}${r.note.replyAt}`).join() !== before && !viewing && route === 'today') render();
-}
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshViewedNotes(); loadReplies(); } });
-
-/** Your own Today: replies to your coach notes you haven't marked as read. */
-function repliesCard() {
-  if (viewing || !isOwner) return '';
-  const seenAt = store.data.settings?.repliesSeenAt ?? 0;
-  const fresh = memberReplies.filter((r) => r.note.replyAt > seenAt).slice(0, 4);
-  if (!fresh.length) return '';
-  return `<section class="card note-card replies-card">
-    <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
-      <div class="row-main"><div class="note-from">${fresh.length === 1 ? 'A member replied' : `${fresh.length} members replied`}</div><div class="row-sub">To your coach notes</div></div></div>
-    ${fresh.map((r) => `<button type="button" class="reply-item press" data-action="member-view" data-uid="${esc(r.uid)}">
-      <div class="reply-who"><b>${esc(memberName(r.email))}</b> · ${esc(fmtAgo(r.note.replyAt))}</div>
-      <div class="reply-to">To “${esc(r.note.text.length > 50 ? `${r.note.text.slice(0, 50)}…` : r.note.text)}”</div>
-      <div class="reply-msg">${esc(r.note.reply)}</div></button>`).join('')}
-    <div class="note-actions one"><button type="button" class="btn ghost press" data-action="replies-seen">${icon('check', 16, 2.4)}Got it</button></div>
-  </section>`;
-}
 
 function checkOwner() {
   isOwner = false; role = null; roles = null; memberList = null; memberCache.clear();
@@ -5869,7 +5985,7 @@ function checkOwner() {
     memberList = visibleMembers(list).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
     if (role === 'super' && store.getRoles) roles = await store.getRoles().catch(() => null);
     render();
-    loadReplies(true);
+    loadInbox(true);
   }).catch(() => { /* not an admin: nothing to show */ });
 }
 
@@ -6062,7 +6178,7 @@ function memberCard(m, d) {
         <div class="row-sub">${esc(m.email)} · opened app ${esc(fmtAgo(m.lastSeen))}</div></div>
       ${x.rec ? `<div class="m-rec" style="--c:${x.rec.color}"><strong class="num">${x.rec.score}%</strong><span>Recovery</span></div>` : ''}
     </div>
-    <div class="m-chips">${chips}${x.last ? `<span class="m-chip">${icon('calendar', 13, 2)}${plural(x.week, 'workout')} this week</span>` : ''}${coachChip(m)}</div>
+    <div class="m-chips">${inbox[m.uid]?.unread ? `<span class="m-chip new">${icon('chat', 13, 2)}${inbox[m.uid].unread} new</span>` : ''}${chips}${x.last ? `<span class="m-chip">${icon('calendar', 13, 2)}${plural(x.week, 'workout')} this week</span>` : ''}${coachChip(m)}</div>
   </button>${removeBtn(m)}</div>`;
 }
 

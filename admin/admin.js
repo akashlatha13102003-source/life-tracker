@@ -71,7 +71,7 @@ function groupSets(done, from) {
 }
 
 const coachOf = (m) => m.coach?.name ?? Object.values(roles?.admins ?? {}).find((a) => (a.members ?? []).includes(m.uid))?.name ?? null;
-const myName = () => roles?.admins?.[store.user?.uid]?.name ?? memberName(store.user?.email);
+const myName = () => String(store.data?.settings?.name ?? '').trim().slice(0, 30) || roles?.admins?.[store.user?.uid]?.name || memberName(store.user?.email);
 
 /* ---------------- numbers for one member ---------------- */
 function summarize(m, d) {
@@ -147,12 +147,14 @@ function render() {
     return;
   }
   const idle = members.filter((m) => m.s?.idle).length;
+  const draft = document.querySelector('#dchat-form textarea')?.value ?? '';
+  const unreadAll = sum(members, (m) => unreadOf(m));
   const nav = (id, label, count = '') => `<button class="nav-btn" data-go="${id}" ${state.view === id || (id === 'members' && state.view === 'detail') ? 'aria-current="page"' : ''}>${label}${count !== '' ? `<span class="count">${count}</span>` : ''}</button>`;
   app.innerHTML = `<div class="shell">
     <aside class="side">
       <div class="brand"><img src="../icons/icon.svg" alt=""><div>Life Tracker<small>Admin</small></div></div>
       ${nav('overview', 'Overview')}
-      ${nav('members', 'Members', members.length || '')}
+      ${nav('members', unreadAll ? `Members <span class="chip new" style="margin-left:6px">💬 ${unreadAll}</span>` : 'Members', members.length || '')}
       ${role === 'super' ? nav('admins', 'Admins', Object.keys(roles?.admins ?? {}).length || '') : ''}
       <a class="nav-btn" href="../" target="_blank" rel="noopener">Open the app ↗</a>
       <div class="side-foot"><span class="role">${role === 'super' ? 'Super admin' : 'Admin'}</span><br>${esc(store.user.email)}
@@ -161,6 +163,9 @@ function render() {
     </aside>
     <main class="main">${state.loading ? '<div class="empty">Loading members…</div>' : state.view === 'members' ? membersView() : state.view === 'detail' ? detailView() : state.view === 'admins' && role === 'super' ? adminsView() : overviewView()}</main>
   </div>`;
+  syncDashChat();
+  const ta = document.querySelector('#dchat-form textarea');
+  if (ta && draft) ta.value = draft;
 }
 
 const svg = (p) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -229,15 +234,105 @@ function overviewView() {
     ${missedCard(ok)}
     <div class="card" style="margin-top:14px"><h2>Workouts per week · all your members</h2>${bars(weeks)}</div>`;
 }
-/** Members' replies to coach notes from the last 14 days, newest first. */
+/** Members who sent messages you haven't read, newest first. */
 function repliesCard(ok) {
-  const since = Date.now() - 14 * DAY;
-  const list = ok.flatMap((m) => (m.d?.notes ?? []).filter((n) => n.reply && (n.replyAt ?? 0) >= since).map((n) => ({ m, n })))
-    .sort((a, b) => b.n.replyAt - a.n.replyAt).slice(0, 8);
+  const list = ok.map((m) => ({ m, un: unreadOf(m), last: chatThread(m.d).filter((x) => x.role === 'member').at(-1) }))
+    .filter((x) => x.un > 0 && x.last).sort((a, b) => b.last.at - a.last.at).slice(0, 8);
   if (!list.length) return '';
-  return `<div class="card" style="margin-top:14px"><h2>Replies to your notes</h2>
-    ${list.map(({ m, n }) => `<div class="list-row click reply-row" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, `${ago(n.replyAt)} · to “${n.text.length > 60 ? `${n.text.slice(0, 60)}…` : n.text}”`)}<div class="reply-text">${esc(n.reply)}</div></div></div>`).join('')}</div>`;
+  return `<div class="card" style="margin-top:14px"><h2>New messages</h2>
+    ${list.map(({ m, un, last }) => `<div class="list-row click reply-row" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, `${ago(last.at)}${un > 1 ? ` · ${un} new` : ''}`)}<div class="reply-text">${esc(last.text)}</div></div><span class="chip new">Reply</span></div>`).join('')}</div>`;
 }
+
+/* ---------------- chat (same thread as the app: messages + older notes and replies) ---------------- */
+function chatThread(d) {
+  const items = (d?.messages ?? []).map((m) => ({ id: m.id, kind: 'msg', text: m.text, at: m.at ?? 0, role: m.role === 'coach' ? 'coach' : 'member', name: m.name, by: m.by, seen: !!m.seen }));
+  for (const n of d?.notes ?? []) {
+    items.push({ id: `note-${n.id}`, kind: 'note', text: n.text, at: n.at ?? 0, role: 'coach', name: n.from, seen: !!n.seen });
+    if (n.reply) items.push({ id: `reply-${n.id}`, kind: 'reply', text: n.reply, at: n.replyAt ?? 0, role: 'member', seen: true });
+  }
+  return items.sort((a, b) => a.at - b.at);
+}
+const chatReadAt = (uid) => store.data.settings?.chatRead?.[uid] ?? store.data.settings?.repliesSeenAt ?? 0;
+const unreadOf = (m) => (m.d ? chatThread(m.d).filter((x) => x.role === 'member' && (x.kind === 'msg' ? !x.seen : x.at > chatReadAt(m.uid))).length : 0);
+const unreadChip = (m) => { const n = unreadOf(m); return n ? `<span class="chip new" title="Unread messages">💬 ${n}</span>` : ''; };
+
+let dchat = null; // { uid, unsubs } live chat on a member page
+function chatPanel(m) {
+  return `<div class="card chat-card" id="chat"><div class="card-head"><h2>Chat with ${esc(memberName(m.email))}</h2><span class="faint small">Live · they see it in their app</span></div>
+    <div class="dchat-list" id="dchat-list"></div>
+    <form class="dchat-form" id="dchat-form"><textarea name="text" rows="2" maxlength="1000" placeholder="Message ${esc(memberName(m.email))}… (Enter to send, Shift+Enter for a new line)"></textarea><button class="btn primary" type="submit">Send</button></form></div>`;
+}
+function drawDashChat(toBottom = false) {
+  const list = document.getElementById('dchat-list');
+  const m = members.find((x) => x.uid === dchat?.uid);
+  if (!list || !m?.d) return;
+  const items = chatThread(m.d);
+  const near = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  const lastMine = [...items].reverse().find((x) => x.role === 'coach');
+  let day = '';
+  list.innerHTML = items.map((x) => {
+    const d = new Date(x.at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+    const sep = d !== day ? `<div class="dchat-day">${esc(d)}</div>` : ''; day = d;
+    const time = new Date(x.at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+    const who = x.role === 'coach' && x.name && x.by !== store.user?.uid ? `<div class="dchat-name">${esc(x.name)}</div>` : '';
+    return `${sep}<div class="dchat-msg ${x.role === 'coach' ? 'mine' : 'theirs'}">${who}<div class="dchat-bubble">${esc(x.text)}</div><div class="dchat-meta">${esc(time)}${x === lastMine && x.kind !== 'reply' ? (x.seen ? ' · Seen' : ' · Sent') : ''}</div></div>`;
+  }).join('') || `<div class="empty">No messages yet. Say hi to ${esc(memberName(m.email))}.</div>`;
+  if (toBottom || near) list.scrollTop = list.scrollHeight;
+}
+/** Starts (or stops) the live chat for the member page on screen, and marks their messages read. */
+function syncDashChat() {
+  const uid = state.view === 'detail' ? state.detail : null;
+  if (dchat && dchat.uid !== uid) { dchat.unsubs.forEach((u) => u()); dchat = null; }
+  const m = members.find((x) => x.uid === uid);
+  if (!uid || !m?.d) return;
+  if (!dchat) {
+    dchat = { uid, unsubs: [] };
+    if (store.watchMemberCol) for (const col of ['messages', 'notes']) {
+      dchat.unsubs.push(store.watchMemberCol(uid, col, (list) => {
+        if (dchat?.uid !== uid) return;
+        m.d[col] = list;
+        drawDashChat();
+        markDashRead(m);
+      }, (err) => { if (col === 'messages') toast(/permission/i.test(String(err?.code ?? err?.message)) ? 'Chat needs the new Firebase rule. Paste the updated rules in Firebase.' : `Chat couldn’t load: ${err?.message ?? err}`, true); }));
+    }
+  }
+  drawDashChat(true);
+  markDashRead(m);
+}
+function markDashRead(m) {
+  if (document.visibilityState !== 'visible' || dchat?.uid !== m.uid) return;
+  const now = Date.now();
+  const had = unreadOf(m);
+  for (const x of m.d.messages ?? []) if (x.role === 'member' && !x.seen) { x.seen = true; x.seenAt = now; store.memberWrite(m.uid, 'update', 'messages', x.id, { seen: true, seenAt: now }).catch(() => {}); }
+  if (had) setTimeout(render, 0); // clear the unread badges
+  if (chatReadAt(m.uid) < now - 5000) {
+    const read = { ...(store.data.settings?.chatRead ?? {}), [m.uid]: now };
+    if (store.data.settings) store.data.settings.chatRead = read;
+    store.saveSettings({ chatRead: read }).catch(() => {});
+  }
+}
+document.addEventListener('visibilitychange', () => { const m = members.find((x) => x.uid === dchat?.uid); if (m) markDashRead(m); });
+async function sendDash(uid, text) {
+  const m = members.find((x) => x.uid === uid);
+  if (!m?.d) return;
+  const id = makeId();
+  const msg = { text, at: Date.now(), by: store.user?.uid ?? '', name: myName(), role: 'coach', seen: false };
+  m.d.messages = [...(m.d.messages ?? []), { id, ...msg }];
+  drawDashChat(true);
+  try { await store.memberWrite(uid, 'set', 'messages', id, msg); } catch (err) {
+    m.d.messages = m.d.messages.filter((x) => x.id !== id); drawDashChat();
+    toast(/permission|insufficient/i.test(String(err?.code ?? err?.message)) ? 'Couldn’t send: paste the updated rules in Firebase first.' : `Couldn’t send: ${err?.message ?? err}`, true);
+  }
+}
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'dchat-form') return;
+  e.preventDefault();
+  const text = e.target.text.value.trim().slice(0, 1000);
+  if (!text || !dchat) return;
+  e.target.text.value = '';
+  sendDash(dchat.uid, text);
+});
+document.addEventListener('keydown', (e) => { if (e.target.matches?.('#dchat-form textarea') && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } });
 /** Which muscle groups the members who trained this week haven't hit yet. */
 function missedCard(ok) {
   const trainedWeek = ok.filter((m) => m.s.week > 0);
@@ -283,7 +378,7 @@ function membersView() {
       ${role === 'super' && coaches.length ? `<select class="fchip" id="coach-filter"><option value="">All coaches</option>${coaches.map((c) => `<option ${state.coach === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>` : ''}
     </div>
     ${sel ? `<div class="bulk"><b>${plural(sel, 'member')} selected</b>
-      <button class="btn" data-act="bulk-note">✉ Send a note</button><button class="btn" data-act="bulk-routine">⇪ Share a routine</button>
+      <button class="btn" data-act="bulk-note">💬 Send a message</button><button class="btn" data-act="bulk-routine">⇪ Share a routine</button>
       <button class="link" data-act="clear-sel">Clear</button></div>` : ''}
     <div class="table-wrap"><table>
       <thead><tr><th><input type="checkbox" data-sel="all" ${rows.length && rows.every((m) => state.selected.has(m.uid)) ? 'checked' : ''} aria-label="Select all shown"></th>
@@ -291,7 +386,7 @@ function membersView() {
       <tbody>${rows.map((m) => {
         const s = m.s;
         const cell = {
-          name: whoRow(m),
+          name: `<div class="name-cell">${whoRow(m)}${unreadChip(m)}</div>`,
           coach: coachOf(m) ? `<span class="chip coach">${esc(coachOf(m))}</span>` : '<span class="faint">No coach</span>',
           lastSeen: esc(ago(m.lastSeen)),
           lastWorkout: !s ? '<span class="faint">couldn’t load</span>' : s.never ? '<span class="faint">Never</span>' : s.idle ? `<span class="chip bad">${s.daysSince} days ago</span>` : esc(ago(s.lastWorkout)),
@@ -313,11 +408,10 @@ function detailView() {
   if (!m) return '<button class="btn back" data-go="members">← Members</button><div class="empty">Member not found.</div>';
   const s = m.s; const d = m.d;
   if (!s) return `<button class="btn back" data-go="members">← Members</button><div class="empty">Couldn’t load ${esc(memberName(m.email))}: ${esc(m.err)}</div>`;
-  const notes = [...(d.notes ?? [])].sort((a, b) => b.at - a.at).slice(0, 8);
   return `<button class="btn back" data-go="members">← Members</button>
     <div class="detail-head"><div class="avatar">${esc(memberName(m.email)[0])}</div>
       <div><h1>${esc(memberName(m.email))}</h1><div class="muted">${esc(m.email)} · opened the app ${esc(ago(m.lastSeen))}${role === 'super' ? ` · ${coachOf(m) ? `<span class="chip coach">Coach: ${esc(coachOf(m))}</span>` : '<span class="chip">No coach</span>'}` : ''}</div></div>
-      <div class="actions"><button class="btn primary" data-act="note-one" data-uid="${esc(m.uid)}">✉ Write a note</button><button class="btn" data-act="routine-one" data-uid="${esc(m.uid)}">⇪ Share a routine</button></div></div>
+      <div class="actions"><button class="btn primary" data-act="chat-focus">💬 Chat${unreadOf(m) ? ` (${unreadOf(m)} new)` : ''}</button><button class="btn" data-act="routine-one" data-uid="${esc(m.uid)}">⇪ Share a routine</button></div></div>
     <div class="grid stats">
       <div class="card stat ${s.idle ? 'bad' : ''}"><b>${s.never ? 'Never' : esc(ago(s.lastWorkout))}</b><span>Last workout</span></div>
       <div class="card stat"><b class="num">${s.week}</b><span>Workouts this week</span></div>
@@ -342,8 +436,7 @@ function detailView() {
       <div class="card"><h2>Recent workouts</h2>${s.done.slice(0, 10).map((w) => `<div class="list-row"><div class="grow"><b>${esc(w.routine || (w.muscles ?? []).join(' · ') || w.type)}</b><div class="faint small">${esc(new Date(w.at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }))}</div></div>
           <span class="muted num">${w.minutes ?? 0} min${w.type === 'Gym' ? ` · ${plural(sum(w.exercises ?? [], (e) => workSets(e).length), 'set')}` : ''}</span></div>`).join('') || '<div class="empty">No workouts yet.</div>'}</div>
       <div class="grid" style="align-content:start">
-        <div class="card"><h2>Coach notes</h2>${notes.map((n) => `<div class="note-row"><div>${esc(n.text)}</div><div class="faint small">${esc(n.from ?? '')} · ${esc(ago(n.at))} · ${n.seen ? '<span style="color:#5ed15e">Seen ✓</span>' : 'Not seen yet'}</div>
-          ${n.reply ? `<div class="reply"><b>${esc(memberName(m.email))} replied</b> <span class="faint small">· ${esc(ago(n.replyAt))}</span><div>${esc(n.reply)}</div></div>` : ''}</div>`).join('') || '<div class="faint">No notes yet.</div>'}</div>
+        ${chatPanel(m)}
       </div>
     </div>`;
 }
@@ -630,17 +723,17 @@ const pickList = (people, checked, type = 'checkbox') => `<div class="pick-list"
   <div class="grow">${m.self ? '<div class="who"><div class="avatar">Y</div><div><b>You</b><small>Your own training</small></div></div>' : whoRow(m, coachOf(m) ? `Coach: ${coachOf(m)}` : m.email)}</div></label>`).join('') || '<div class="empty">Nobody to pick.</div>'}</div>`;
 
 function noteModal(uids) {
-  modal(`<h2>Send a note</h2><p>To ${uids.length === 1 ? esc(memberName(members.find((m) => m.uid === uids[0])?.email)) : plural(uids.length, 'member')}. It shows at the top of their Today until they tap Got it.</p>
-    <textarea name="text" maxlength="300" placeholder="e.g. Great week! Add 2.5 kg to squats on Monday."></textarea>`, {
+  modal(`<h2>Send a message</h2><p>To ${uids.length === 1 ? esc(memberName(members.find((m) => m.uid === uids[0])?.email)) : plural(uids.length, 'member')}, each in their own chat. It shows on their Today until they read it.</p>
+    <textarea name="text" maxlength="1000" placeholder="e.g. Great week! Add 2.5 kg to squats on Monday."></textarea>`, {
     label: 'Send',
     run: async (form) => {
-      const text = form.text.value.trim().slice(0, 300);
-      if (!text) { toast('Write the note first', true); return false; }
-      const note = { text, at: Date.now(), from: myName(), seen: false };
-      const res = await Promise.allSettled(uids.map((uid) => store.memberWrite(uid, 'set', 'notes', makeId(), note)));
+      const text = form.text.value.trim().slice(0, 1000);
+      if (!text) { toast('Write the message first', true); return false; }
+      const msg = { text, at: Date.now(), by: store.user?.uid ?? '', name: myName(), role: 'coach', seen: false };
+      const res = await Promise.allSettled(uids.map((uid) => store.memberWrite(uid, 'set', 'messages', makeId(), msg)));
       const bad = res.filter((r) => r.status === 'rejected');
-      if (bad.length) toast(`Sent to ${uids.length - bad.length} of ${uids.length}. ${/permission/i.test(String(bad[0].reason?.code ?? bad[0].reason)) ? 'The database refused some.' : String(bad[0].reason?.message ?? '')}`, true);
-      else toast(`Note sent to ${plural(uids.length, 'member')}`);
+      if (bad.length) toast(`Sent to ${uids.length - bad.length} of ${uids.length}. ${/permission/i.test(String(bad[0].reason?.code ?? bad[0].reason)) ? 'The database refused some: are the new chat rules live?' : String(bad[0].reason?.message ?? '')}`, true);
+      else toast(`Message sent to ${plural(uids.length, 'member')}`);
       state.selected.clear();
       await reloadSome(uids);
       return true;
@@ -762,6 +855,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'bulk-note') noteModal([...state.selected]);
   else if (act === 'bulk-routine') routineModal([...state.selected]);
   else if (act === 'note-one') noteModal([uid]);
+  else if (act === 'chat-focus') { document.getElementById('chat')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => document.querySelector('#dchat-form textarea')?.focus({ preventScroll: true }), 350); }
   else if (act === 'routine-one') routineModal([uid]);
   else if (act === 'plan-edit') planModal(uid);
   else if (act === 'rt-new') routineEditModal(uid);

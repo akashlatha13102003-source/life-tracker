@@ -10,7 +10,7 @@ rules_version = '2';
 //   and is the only one who can choose admins and which members each admin looks after.
 // - Admin (listed in access/roles.admins): only the members assigned to them. For those members:
 //   read everything except Money (expenses), change their routines and weekly schedule
-//   (settings.plan), and leave short coach notes.
+//   (settings.plan), leave short coach notes and chat with them.
 // - Nobody else gets anything.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -66,7 +66,23 @@ service cloud.firestore {
       allow delete: if canManage(userId);
     }
 
-    // Read a member's workouts, sleep, weight, goals, plans, notes and WHOOP. Never their expenses.
+    // Chat between a member and their coach. The member writes through their own-folder rule;
+    // a coach (or super admin) may send coach messages and mark the member's messages as read.
+    match /users/{userId}/messages/{msgId} {
+      allow create: if canManage(userId)
+        && request.resource.data.keys().hasOnly(['text', 'at', 'by', 'name', 'role', 'seen'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.role == 'coach'
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 1000
+        && request.resource.data.seen == false;
+      allow update: if canManage(userId)
+        && resource.data.role == 'member'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seen', 'seenAt']);
+    }
+
+    // Read a member's workouts, sleep, weight, goals, plans, notes, chat and WHOOP. Never their expenses.
     match /users/{userId}/{section}/{docId} {
       allow read: if canManage(userId) && section != 'expenses';
     }

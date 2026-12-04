@@ -231,3 +231,20 @@ table.mini .right { text-align: right; white-space: nowrap; }
 .sb-line span { position: absolute; right: 0; top: -15px; font-size: 10px; color: var(--text-3); }
 @media (max-width: 620px) { table.mini .faint.small { display: none; } .reply-text { margin-left: 0; } }
 .card-head h2 { white-space: nowrap; }
+/* chat */
+.chip.new { color: #fff; background: var(--train); }
+.name-cell { display: flex; align-items: center; gap: 8px; }
+.chat-card { display: flex; flex-direction: column; }
+.dchat-list { display: flex; flex-direction: column; gap: 6px; height: 380px; overflow-y: auto; padding: 4px 2px 8px; }
+.dchat-day { align-self: center; margin: 8px 0 2px; padding: 2px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--text-3); background: var(--surface-2); }
+.dchat-msg { display: flex; flex-direction: column; max-width: 82%; }
+.dchat-msg.mine { align-self: flex-end; align-items: flex-end; }
+.dchat-msg.theirs { align-self: flex-start; align-items: flex-start; }
+.dchat-name { font-size: 11px; color: var(--text-3); margin: 0 6px 2px; }
+.dchat-bubble { padding: 8px 12px; border-radius: 16px; font-size: 14px; line-height: 1.38; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dchat-msg.theirs .dchat-bubble { background: var(--surface-3); border-bottom-left-radius: 5px; }
+.dchat-msg.mine .dchat-bubble { background: var(--train); color: #fff; border-bottom-right-radius: 5px; }
+.dchat-meta { font-size: 10.5px; color: var(--text-3); margin: 2px 6px 0; }
+.dchat-form { display: flex; gap: 8px; align-items: flex-end; margin-top: 8px; }
+.dchat-form textarea { flex: 1; resize: vertical; min-height: 44px; max-height: 160px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; outline: none; }
+.dchat-form textarea:focus { border-color: var(--train); }
