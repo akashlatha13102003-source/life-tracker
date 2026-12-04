@@ -1759,10 +1759,11 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .note-sent .note-seen { color: var(--good); display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
 
 /* ---------- Weekly backup reminder ---------- */
-.backup-nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px; }
-.backup-nudge .tile-icon { width: 36px; height: 36px; border-radius: 12px; }
-.backup-nudge .row-main { flex: 1 1 200px; min-width: 0; }
-.backup-nudge .row-sub { white-space: normal; }
+.backup-nudge { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; }
+.bn-icon { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--water); background: color-mix(in srgb, var(--water) 14%, transparent); }
+.bn-text { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bn-save { flex: none; border: 0; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 13px; font-weight: 700; color: var(--water); background: color-mix(in srgb, var(--water) 16%, transparent); }
+.backup-nudge .x-btn { flex: none; color: var(--text-3); }
 .bn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
 .bn-actions .text-btn { padding: 8px 10px; font-size: 14px; }
 .bn-actions .btn { width: auto; margin: 0; padding: 9px 16px; font-size: 14px; }

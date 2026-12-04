@@ -614,13 +614,14 @@ function todayView() {
       ${coachNotesAdminCard()}
       ${weeklyReviewCard()}
       ${thisWeekStrip()}
-      ${backupNudge()}
 
       ${periodChartCard('train', 'Training minutes', 'var(--train)', finished, (w) => w.minutes || 0, (v) => `${Math.round(v)}`, 'min',
         (total, p, b) => `Total <b>${fmtMinutes(total)}</b> · ${chartAverage(total, p, b, fmtMinutes)}`)}
 
       ${viewing ? '' : periodChartCard('money', 'Spending', 'var(--money)', d.expenses, (e) => e.amount || 0, shortRupees, '',
         (total, p, b) => `Total <b>${rupees(total)}</b> · ${chartAverage(total, p, b, (v) => rupees(Math.round(v)))}`)}
+
+      ${backupNudge()}
 
       ${d.goals.length ? `<section class="card">
         <div class="card-head"><div class="card-title">Goals</div>
@@ -5014,11 +5015,11 @@ function backupNudge() {
   if (Number(s.backupSnooze) > now) return '';
   const entries = sum(BACKUP_COLS, (c) => (store.data[c] ?? []).length);
   if (lastBackup() ? now - lastBackup() < BACKUP_EVERY : entries < 10) return '';
-  return `<section class="card backup-nudge">
-    <span class="tile-icon" style="--c:var(--water)">${icon('download', 18)}</span>
-    <div class="row-main"><div class="row-title">${esc(backupAgo())}</div><div class="row-sub">Save a copy of your data once a week</div></div>
-    <div class="bn-actions"><button type="button" class="text-btn" data-action="backup-later">Later</button>
-      <button type="button" class="btn tint press" style="--c:var(--water)" data-action="export">${icon('download', 16, 2.2)}Download</button></div>
+  return `<section class="card backup-nudge" aria-label="Backup reminder">
+    <span class="bn-icon">${icon('download', 15, 2.2)}</span>
+    <span class="bn-text">${esc(backupAgo())}</span>
+    <button type="button" class="bn-save press" data-action="export">Save</button>
+    <button type="button" class="x-btn press" data-action="backup-later" aria-label="Remind me next week">${icon('x', 15)}</button>
   </section>`;
 }
 
