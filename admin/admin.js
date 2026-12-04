@@ -225,8 +225,18 @@ function overviewView() {
       <div class="card"><h2>Needs a nudge</h2>${attention.length ? attention.map((m) => `<div class="list-row click" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, m.s.never ? 'No workouts yet' : `Last workout ${ago(m.s.lastWorkout)}`)}</div>${m.s.never ? '<span class="chip">Never</span>' : `<span class="chip bad">${m.s.daysSince} days</span>`}</div>`).join('') : '<div class="empty">Everyone trained in the last 5 days 🎉</div>'}</div>
       <div class="card"><h2>Most active this week</h2>${active.length ? active.map((m) => `<div class="list-row click" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, `${m.s.minutesWeek} min`)}</div><span class="chip ok">${plural(m.s.week, 'workout')}</span></div>`).join('') : '<div class="empty">No workouts yet this week.</div>'}</div>
     </div>
+    ${repliesCard(ok)}
     ${missedCard(ok)}
     <div class="card" style="margin-top:14px"><h2>Workouts per week · all your members</h2>${bars(weeks)}</div>`;
+}
+/** Members' replies to coach notes from the last 14 days, newest first. */
+function repliesCard(ok) {
+  const since = Date.now() - 14 * DAY;
+  const list = ok.flatMap((m) => (m.d?.notes ?? []).filter((n) => n.reply && (n.replyAt ?? 0) >= since).map((n) => ({ m, n })))
+    .sort((a, b) => b.n.replyAt - a.n.replyAt).slice(0, 8);
+  if (!list.length) return '';
+  return `<div class="card" style="margin-top:14px"><h2>Replies to your notes</h2>
+    ${list.map(({ m, n }) => `<div class="list-row click reply-row" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, `${ago(n.replyAt)} · to “${n.text.length > 60 ? `${n.text.slice(0, 60)}…` : n.text}”`)}<div class="reply-text">${esc(n.reply)}</div></div></div>`).join('')}</div>`;
 }
 /** Which muscle groups the members who trained this week haven't hit yet. */
 function missedCard(ok) {
@@ -321,6 +331,8 @@ function detailView() {
       <div class="card"><h2>Workouts per week</h2>${bars(s.weeks)}</div>
       <div class="card"><h2>Muscles this week</h2>${muscleBars(s.groups)}</div>
     </div>
+    <div class="grid two" style="margin-bottom:14px">${weightChart(d)}${sleepChart(d)}</div>
+    <div style="margin-bottom:14px">${recordsCard(s.done)}</div>
     <div class="grid two" style="margin-bottom:14px">
       <div class="card"><div class="card-head"><h2>Plan</h2><button class="btn" data-act="plan-edit" data-uid="${esc(m.uid)}">✎ Edit plan</button></div>${planSummary(d)}</div>
       <div class="card"><div class="card-head"><h2>Routines</h2><button class="btn" data-act="rt-new" data-uid="${esc(m.uid)}">+ New routine</button></div>
@@ -330,7 +342,8 @@ function detailView() {
       <div class="card"><h2>Recent workouts</h2>${s.done.slice(0, 10).map((w) => `<div class="list-row"><div class="grow"><b>${esc(w.routine || (w.muscles ?? []).join(' · ') || w.type)}</b><div class="faint small">${esc(new Date(w.at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }))}</div></div>
           <span class="muted num">${w.minutes ?? 0} min${w.type === 'Gym' ? ` · ${plural(sum(w.exercises ?? [], (e) => workSets(e).length), 'set')}` : ''}</span></div>`).join('') || '<div class="empty">No workouts yet.</div>'}</div>
       <div class="grid" style="align-content:start">
-        <div class="card"><h2>Coach notes</h2>${notes.map((n) => `<div class="note-row"><div>${esc(n.text)}</div><div class="faint small">${esc(n.from ?? '')} · ${esc(ago(n.at))} · ${n.seen ? '<span style="color:#5ed15e">Seen ✓</span>' : 'Not seen yet'}</div></div>`).join('') || '<div class="faint">No notes yet.</div>'}</div>
+        <div class="card"><h2>Coach notes</h2>${notes.map((n) => `<div class="note-row"><div>${esc(n.text)}</div><div class="faint small">${esc(n.from ?? '')} · ${esc(ago(n.at))} · ${n.seen ? '<span style="color:#5ed15e">Seen ✓</span>' : 'Not seen yet'}</div>
+          ${n.reply ? `<div class="reply"><b>${esc(memberName(m.email))} replied</b> <span class="faint small">· ${esc(ago(n.replyAt))}</span><div>${esc(n.reply)}</div></div>` : ''}</div>`).join('') || '<div class="faint">No notes yet.</div>'}</div>
       </div>
     </div>`;
 }
@@ -343,6 +356,91 @@ function muscleBars(groups) {
     return `<div class="mbar"><span>${g}</span><div class="track"><i class="${on ? 'on' : ''}" style="width:${(n / max) * 100}%"></i></div><b class="num ${on ? '' : 'miss'}">${n ? plural(n, 'set') : 'Missed'}</b></div>`;
   }).join('')}</div><p class="faint small" style="margin:8px 0 0">Working sets since Monday. Green = trained (${TRAINED_SETS}+ sets).</p>`;
 }
+/* ---------- personal records and progress ---------- */
+const TIMED_RE = /\b(planks?|wall sits?|dead hangs?|holds?|carry|carries|farmer'?s?|l-sits?|hollow|isometric)\b/i;
+const isTimedEx = (e) => e.muscle !== 'Cardio' && (typeof e.timed === 'boolean' ? e.timed : TIMED_RE.test(e.name ?? ''));
+// Epley estimate; sets above 12 reps aren't used (the estimate gets unreliable there). Same as the app.
+const est1RM = (kg, reps) => (kg > 0 && reps >= 1 && reps <= 12 ? (reps === 1 ? kg : kg * (1 + reps / 30)) : 0);
+const normName = (n) => String(n ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+/** Each lift's best set, best estimated 1RM, and how that 1RM moved: best in the last 4 weeks vs best before that. */
+function liftRecords(done) {
+  const cut = Date.now() - 28 * DAY;
+  const byEx = new Map();
+  for (const w of done) {
+    for (const e of w.exercises ?? []) {
+      if (e.muscle === 'Cardio' || isTimedEx(e)) continue;
+      const key = normName(e.name);
+      const x = byEx.get(key) ?? { name: e.name, kg: 0, reps: 0, kgAt: 0, e1: 0, recent: 0, before: 0, sessions: new Set(), lastAt: 0 };
+      for (const s of workSets(e)) {
+        const kg = Number(s.kg) || 0; const reps = Number(s.reps) || 0;
+        if (kg <= 0 || reps <= 0) continue;
+        const at = s.at ?? w.at;
+        if (kg > x.kg || (kg === x.kg && reps > x.reps)) { x.kg = kg; x.reps = reps; x.kgAt = at; }
+        const e1 = est1RM(kg, reps);
+        x.e1 = Math.max(x.e1, e1);
+        if (at >= cut) x.recent = Math.max(x.recent, e1); else x.before = Math.max(x.before, e1);
+        x.sessions.add(w.id ?? w.at); x.lastAt = Math.max(x.lastAt, at);
+      }
+      if (x.kg > 0) byEx.set(key, x);
+    }
+  }
+  return [...byEx.values()].sort((a, b) => b.sessions.size - a.sessions.size || b.lastAt - a.lastAt);
+}
+function recordsCard(done) {
+  const list = liftRecords(done).slice(0, 10);
+  return `<div class="card"><h2>Personal records</h2>
+    ${list.length ? `<table class="mini"><thead><tr><th>Lift</th><th class="right">Best set</th><th class="right">Est. 1RM</th><th class="right">Last 4 weeks</th></tr></thead><tbody>
+      ${list.map((x) => {
+        const ch = x.recent && x.before ? Math.round(((x.recent - x.before) / x.before) * 100) : null;
+        const trend = ch === null ? `<span class="faint">${x.recent ? 'new' : 'not trained'}</span>` : ch > 0 ? `<span class="up">▲ ${ch}%</span>` : ch < 0 ? `<span class="down">▼ ${-ch}%</span>` : '<span class="faint">same</span>';
+        return `<tr><td><b>${esc(x.name)}</b><div class="faint small">${plural(x.sessions.size, 'session')} · best on ${esc(fmtDate(x.kgAt))}</div></td><td class="right num">${fmtKg(x.kg)} kg × ${x.reps}</td><td class="right num">${x.e1 ? `${Math.round(x.e1)} kg` : '–'}</td><td class="right">${trend}</td></tr>`;
+      }).join('')}</tbody></table>
+      <p class="faint small" style="margin:8px 0 0">Last 4 weeks compares their best estimated 1RM in the last 28 days with their best before that.</p>`
+    : '<div class="faint">No weighted sets logged yet.</div>'}</div>`;
+}
+
+/* ---------- weight and sleep charts ---------- */
+const dayKeyOf = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+/** Hours slept per night (YYYY-MM-DD → h): WHOOP first, the app's own sleep log wins when both exist. Same as the app. */
+function sleepByDay(d) {
+  const out = {};
+  for (const w of d.whoop ?? []) if (Number(w.sleepH) > 0) out[w.day] = Number(w.sleepH);
+  for (const c of d.checkins ?? []) if (Number(c.sleep) > 0 && c.day) out[c.day] = Number(c.sleep);
+  return out;
+}
+function weightChart(d) {
+  const from = Date.now() - 90 * DAY;
+  const pts = (d.weights ?? []).filter((w) => w.at >= from && Number(w.kg) > 0).sort((a, b) => a.at - b.at);
+  if (pts.length < 2) return `<div class="card"><h2>Weight · 90 days</h2><div class="faint">${pts.length ? `One weigh-in so far: ${fmtKg(pts[0].kg)} kg.` : 'No weigh-ins in the last 90 days.'}</div></div>`;
+  const W = 520; const H = 150; const P = 8;
+  const lo = Math.min(...pts.map((p) => p.kg)); const hi = Math.max(...pts.map((p) => p.kg));
+  const pad = Math.max(0.5, (hi - lo) * 0.15);
+  const y0 = lo - pad; const y1 = hi + pad;
+  const t0 = pts[0].at; const t1 = Math.max(pts.at(-1).at, t0 + DAY);
+  const x = (t) => P + ((t - t0) / (t1 - t0)) * (W - 2 * P);
+  const y = (kg) => P + (1 - (kg - y0) / (y1 - y0)) * (H - 2 * P);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.kg).toFixed(1)}`).join('');
+  const change = Math.round((pts.at(-1).kg - pts[0].kg) * 10) / 10;
+  return `<div class="card"><div class="card-head"><h2>Weight · 90 days</h2><span class="muted small">${fmtKg(pts.at(-1).kg)} kg now · <b>${change > 0 ? '+' : ''}${change} kg</b> since ${esc(fmtDate(pts[0].at))}</span></div>
+    <svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Weight from ${fmtKg(pts[0].kg)} to ${fmtKg(pts.at(-1).kg)} kg">
+      <path d="${line}" fill="none" stroke="var(--train)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      ${pts.map((p) => `<circle cx="${x(p.at).toFixed(1)}" cy="${y(p.kg).toFixed(1)}" r="2.6" fill="var(--train)"><title>${fmtDate(p.at)}: ${fmtKg(p.kg)} kg</title></circle>`).join('')}
+    </svg>
+    <div class="chart-axis"><span>${esc(fmtDate(pts[0].at))}</span><span>${fmtKg(lo)}–${fmtKg(hi)} kg</span><span>${esc(fmtDate(pts.at(-1).at))}</span></div></div>`;
+}
+function sleepChart(d) {
+  const by = sleepByDay(d);
+  const days = Array.from({ length: 30 }, (_, i) => { const t = startOfDay().getTime() - (29 - i) * DAY; return { t, h: by[dayKeyOf(t)] ?? null }; });
+  const logged = days.filter((x) => x.h != null);
+  if (!logged.length) return '<div class="card"><h2>Sleep · 30 days</h2><div class="faint">No sleep logged in the last 30 days.</div></div>';
+  const avg = Math.round((sum(logged, (x) => x.h) / logged.length) * 10) / 10;
+  const max = Math.max(10, ...logged.map((x) => x.h));
+  return `<div class="card"><div class="card-head"><h2>Sleep · 30 days</h2><span class="muted small">${avg} h average · ${plural(logged.length, 'night')} logged</span></div>
+    <div class="sleep-bars">${days.map((x) => `<div class="sb" title="${esc(fmtDate(x.t))}: ${x.h != null ? `${Math.round(x.h * 10) / 10} h` : 'not logged'}"><i class="${x.h == null ? 'none' : x.h < 6 ? 'low' : x.h >= 7 ? 'good' : ''}" style="height:${x.h != null ? Math.max(4, (x.h / max) * 100) : 4}%"></i></div>`).join('')}
+      <div class="sb-line" style="bottom:${(7 / max) * 100}%"><span>7 h</span></div></div>
+    <div class="chart-axis"><span>${esc(fmtDate(days[0].t))}</span><span>Green 7 h+ · red under 6 h</span><span>Today</span></div></div>`;
+}
+
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const sortedOf = (d) => [...(d.routines ?? [])].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
 const setCount = (e) => Math.min(10, Math.max(1, Math.round(Number(e.sets)) || 1));

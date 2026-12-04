@@ -1760,7 +1760,11 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .note-ic { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; color: var(--train); background: color-mix(in srgb, var(--train) 16%, transparent); }
 .note-from { font-size: 14px; font-weight: 600; }
 .note-text { margin: 12px 0 0; font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
-.note-ok { margin-top: 14px; }
+.note-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.note-quote { margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid var(--train); border-radius: 8px; background: var(--surface-2); font-size: 14px; line-height: 1.4; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-reply { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 12.5px; color: var(--text-2); }
+.note-reply b { color: var(--text); font-weight: 600; }
+.note-reply p { margin: 4px 0 0; font-size: 14px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-sent { padding: 10px 0; border-top: 1px solid var(--line); }
 .note-sent:first-of-type { border-top: 0; padding-top: 0; }
 .note-sent p { margin: 0 0 4px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }

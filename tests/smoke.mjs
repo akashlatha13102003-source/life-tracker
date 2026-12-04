@@ -549,6 +549,37 @@ await check('Admin dashboard: muscles this week, edit a member’s routine and p
   await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
 });
 
+await check('Coach note: member replies from Today', async () => {
+  await seed({ settings: {}, notes: [{ id: 'n1', text: 'Add 2.5 kg to bench', at: now - 3600e3, from: 'Bharat', seen: false }] });
+  await page.locator('[data-action="note-reply"]').click(); await sleep(500);
+  await page.locator('.sheet textarea[name=text]').fill('Thanks, will do!');
+  await page.locator('.sheet button[type=submit], .sheet .sheet-save').first().click(); await sleep(600);
+  const n = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).notes[0], KEY);
+  expect(n.reply === 'Thanks, will do!' && n.seen === true && n.replyAt > 0, `reply saved: ${JSON.stringify(n)}`);
+  expect(await page.locator('.note-card').count() === 0, 'note card leaves Today after the reply');
+});
+
+await check('Admin dashboard: replies, personal records, weight and sleep charts', async () => {
+  const dk = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const members = [{ uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: {
+    workouts: [done('a', 40, [ex('Bench press', 'Chest', [[60, 8]])]), done('b', 3, [ex('Bench press', 'Chest', [[65, 8], [70, 3]])])],
+    weights: [{ id: 'w1', at: now - 30 * DAY, kg: 80 }, { id: 'w2', at: now - DAY, kg: 78.5 }],
+    checkins: [{ id: 'c1', day: dk(now - DAY), at: now - DAY, sleep: 7.5 }, { id: 'c2', day: dk(now - 2 * DAY), at: now - 2 * DAY, sleep: 5.5 }],
+    notes: [{ id: 'n1', text: 'Add 2.5 kg', at: now - 2 * DAY, from: 'Bharat', seen: true, reply: 'Will do!', replyAt: now - DAY }],
+    settings: {} } }];
+  await seed({ settings: {} });
+  await page.evaluate((m) => { localStorage.setItem('lt-demo-members', JSON.stringify(m)); localStorage.removeItem('lt-demo-roles'); localStorage.removeItem('lt-demo-as'); }, members);
+  await page.goto(`${BASE}/admin/?t=${Date.now()}#overview`);
+  await page.waitForSelector('.stats', { timeout: 15000 }); await sleep(300);
+  expect(/Will do!/.test(await page.locator('.main').innerText()), 'reply shown on Overview');
+  await page.goto(`${BASE}/admin/?t=${Date.now()}#member=m1`); await page.waitForSelector('.mbars'); await sleep(300);
+  const main = (await page.locator('.main').innerText()).replace(/\s+/g, ' ');
+  expect(/Bench press .*70 kg × 3 .*82 kg ▲ 8%/.test(main), `bench record and progress: ${main.match(/Personal records.{0,160}/)?.[0]}`);
+  expect(/-1\.5 kg since/.test(main) && /6\.5 h average · 2 nights logged/.test(main), `weight and sleep summary: ${main.match(/Weight · 90.{0,80}/)?.[0]} | ${main.match(/Sleep · 30.{0,60}/)?.[0]}`);
+  expect(/Ravi replied/.test(main) && /Will do!/.test(main), 'reply under the note on the member page');
+  await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

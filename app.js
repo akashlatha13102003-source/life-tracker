@@ -837,8 +837,28 @@ function coachNotesCard() {
       <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
         <div class="row-main"><div class="note-from">Note from ${esc(n.from || 'your coach')}</div><div class="row-sub">${esc(fmtAgo(n.at))}</div></div></div>
       <p class="note-text">${esc(n.text)}</p>
-      <button type="button" class="btn ghost press note-ok" data-action="note-seen" data-id="${esc(n.id)}">${icon('check', 16, 2.4)}Got it</button>
+      <div class="note-actions">
+        <button type="button" class="btn ghost press" data-action="note-reply" data-id="${esc(n.id)}">${icon('chat', 16, 2.2)}Reply</button>
+        <button type="button" class="btn ghost press note-ok" data-action="note-seen" data-id="${esc(n.id)}">${icon('check', 16, 2.4)}Got it</button>
+      </div>
     </section>`).join('');
+}
+
+/** Member: answer a coach note. The reply is saved on the note itself, which also marks it read. */
+function noteReplySheet(id) {
+  const n = (data().notes ?? []).find((x) => x.id === id);
+  if (!n) return;
+  const coach = n.from || 'your coach';
+  openSheet(`Reply to ${coach}`, `
+    <div class="note-quote">${esc(n.text)}</div>
+    ${field('Your reply', `<textarea name="text" rows="4" maxlength="${NOTE_MAX}" placeholder="e.g. Thanks! Will do on Monday."></textarea>`)}
+    <p class="muted small" style="margin-top:10px">${esc(coach)} sees your reply in the admin dashboard.</p>
+  `, (form, f) => {
+    const text = clean(f.get('text'), NOTE_MAX);
+    if (!text) { toast('Write your reply first', true); return false; }
+    write(store.update('notes', id, { reply: text, replyAt: Date.now(), seen: true, seenAt: n.seenAt ?? Date.now() }), `Reply sent to ${coach}`);
+  }, 'Send reply', 'var(--train)');
+  setTimeout(() => document.querySelector('.sheet textarea[name=text]')?.focus(), 80);
 }
 
 /** Admin, while viewing a member: write a note and see whether earlier ones were read. */
@@ -849,7 +869,8 @@ function coachNotesAdminCard() {
     <div class="card-head"><div class="row-main"><div class="card-title">Coach notes</div>
       <div class="card-sub">${esc(memberName(viewing.email))} sees them on Today</div></div></div>
     ${list.map((n) => `<div class="note-sent"><p>${esc(n.text)}</p>
-      <span class="small ${n.seen ? 'note-seen' : 'faint'}">${n.seen ? `${icon('check', 13, 2.6)}Seen` : 'Not seen yet'} · ${esc(fmtAgo(n.at))}</span></div>`).join('')}
+      <span class="small ${n.seen ? 'note-seen' : 'faint'}">${n.seen ? `${icon('check', 13, 2.6)}Seen` : 'Not seen yet'} · ${esc(fmtAgo(n.at))}</span>
+      ${n.reply ? `<div class="note-reply"><b>${esc(memberName(viewing.email))} replied</b> · ${esc(fmtAgo(n.replyAt))}<p>${esc(n.reply)}</p></div>` : ''}</div>`).join('')}
     <button type="button" class="btn tint press" style="--c:var(--train);margin-top:${list.length ? 12 : 0}px" data-action="note-write">${icon('chat', 18, 2.2)}Write a note</button>
   </section>`;
 }
@@ -5330,6 +5351,7 @@ const ACTIONS = {
   // Plan
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
   'note-write': () => noteSheet(),
+  'note-reply': (el) => noteReplySheet(el.dataset.id),
   'backup-later': () => write(store.saveSettings({ backupSnooze: Date.now() + BACKUP_EVERY }), 'We’ll remind you next week'),
   'note-seen': (el) => write(store.update('notes', el.dataset.id, { seen: true, seenAt: Date.now() }), 'Thanks! Your coach will see you read it'),
   'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
