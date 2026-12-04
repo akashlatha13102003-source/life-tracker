@@ -587,6 +587,7 @@ function todayView() {
     <div class="stack">
       ${live ? liveBanner(live) : ''}
       ${coachNotesCard()}
+      ${repliesCard()}
       <section class="card hero recovery-card" style="--glow:color-mix(in srgb, ${rec.color} 35%, transparent)">
         <div class="eyebrow">Recovery${rec.whoop ? ' · WHOOP' : ''}</div>
         <div class="dial-wrap">${dial(rec.score / 100, rec.color, { id: 'score' })}
@@ -5352,6 +5353,7 @@ const ACTIONS = {
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
   'note-write': () => noteSheet(),
   'note-reply': (el) => noteReplySheet(el.dataset.id),
+  'replies-seen': () => write(store.saveSettings({ repliesSeenAt: Date.now() })),
   'backup-later': () => write(store.saveSettings({ backupSnooze: Date.now() + BACKUP_EVERY }), 'We’ll remind you next week'),
   'note-seen': (el) => write(store.update('notes', el.dataset.id, { seen: true, seenAt: Date.now() }), 'Thanks! Your coach will see you read it'),
   'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
@@ -5805,6 +5807,59 @@ function withData(d, fn) {
 const hiddenMembers = () => store.data.settings?.hiddenMembers ?? {};
 const visibleMembers = (list) => list.filter((m) => !(hiddenMembers()[m.uid] >= (m.lastSeen || 0)));
 
+/* ---------- Coach side: notes refresh while viewing a member, and replies on your own Today ---------- */
+const sameNotes = (a, b) => JSON.stringify((a ?? []).map((n) => [n.id, n.seen, n.reply ?? ''])) === JSON.stringify((b ?? []).map((n) => [n.id, n.seen, n.reply ?? '']));
+async function refreshViewedNotes() {
+  const v = viewing;
+  if (!v || !store.loadMemberCol || document.visibilityState !== 'visible') return;
+  try {
+    const notes = await store.loadMemberCol(v.uid, 'notes');
+    if (viewing?.uid !== v.uid || sameNotes(notes, v.data.notes)) return;
+    v.data.notes = notes;
+    if (!document.getElementById('sheet-root')?.innerHTML) render();
+  } catch { /* keep what's on screen */ }
+}
+setInterval(refreshViewedNotes, 20000);
+
+let memberReplies = []; // [{ uid, email, note }] replies from your members, newest first
+let repliesLoadedAt = 0;
+async function loadReplies(force = false) {
+  if (!isOwner || !memberList?.length || !store.loadMemberCol) return;
+  if (!force && Date.now() - repliesLoadedAt < 60000) return;
+  repliesLoadedAt = Date.now();
+  const since = Date.now() - 14 * 86400000;
+  const out = [];
+  const list = memberList.slice(0, 60);
+  for (let i = 0; i < list.length; i += 6) {
+    await Promise.all(list.slice(i, i + 6).map(async (m) => {
+      try {
+        for (const n of await store.loadMemberCol(m.uid, 'notes')) if (n.reply && (n.replyAt ?? 0) >= since) out.push({ uid: m.uid, email: m.email, note: n });
+      } catch { /* skip that member */ }
+    }));
+  }
+  const before = memberReplies.map((r) => `${r.note.id}${r.note.replyAt}`).join();
+  memberReplies = out.sort((a, b) => b.note.replyAt - a.note.replyAt);
+  if (memberReplies.map((r) => `${r.note.id}${r.note.replyAt}`).join() !== before && !viewing && route === 'today') render();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshViewedNotes(); loadReplies(); } });
+
+/** Your own Today: replies to your coach notes you haven't marked as read. */
+function repliesCard() {
+  if (viewing || !isOwner) return '';
+  const seenAt = store.data.settings?.repliesSeenAt ?? 0;
+  const fresh = memberReplies.filter((r) => r.note.replyAt > seenAt).slice(0, 4);
+  if (!fresh.length) return '';
+  return `<section class="card note-card replies-card">
+    <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
+      <div class="row-main"><div class="note-from">${fresh.length === 1 ? 'A member replied' : `${fresh.length} members replied`}</div><div class="row-sub">To your coach notes</div></div></div>
+    ${fresh.map((r) => `<button type="button" class="reply-item press" data-action="member-view" data-uid="${esc(r.uid)}">
+      <div class="reply-who"><b>${esc(memberName(r.email))}</b> · ${esc(fmtAgo(r.note.replyAt))}</div>
+      <div class="reply-to">To “${esc(r.note.text.length > 50 ? `${r.note.text.slice(0, 50)}…` : r.note.text)}”</div>
+      <div class="reply-msg">${esc(r.note.reply)}</div></button>`).join('')}
+    <div class="note-actions one"><button type="button" class="btn ghost press" data-action="replies-seen">${icon('check', 16, 2.4)}Got it</button></div>
+  </section>`;
+}
+
 function checkOwner() {
   isOwner = false; role = null; roles = null; memberList = null; memberCache.clear();
   if (!store.listMembers) return;
@@ -5814,6 +5869,7 @@ function checkOwner() {
     memberList = visibleMembers(list).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
     if (role === 'super' && store.getRoles) roles = await store.getRoles().catch(() => null);
     render();
+    loadReplies(true);
   }).catch(() => { /* not an admin: nothing to show */ });
 }
 
@@ -6084,7 +6140,8 @@ async function viewMember(uid) {
   const m = memberList?.find((x) => x.uid === uid);
   if (!m) return;
   try {
-    const d = await memberData(uid);
+    // Always the latest: notes read, replies and workouts change after the first visit.
+    const d = await memberData(uid, true);
     closeSheet();
     viewing = { uid, email: m.email, data: d };
     lockWrites(true);

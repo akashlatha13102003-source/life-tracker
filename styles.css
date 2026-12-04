@@ -1784,3 +1784,10 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 
 /* Settings: link to the admin dashboard looks like the other rows */
 .dash-link { text-decoration: none; color: inherit; }
+/* Replies from members on the coach's own Today */
+.replies-card .reply-item { display: block; width: 100%; text-align: left; margin-top: 10px; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--surface-2); color: var(--text); font: inherit; }
+.reply-who { font-size: 13px; color: var(--text-2); }
+.reply-who b { color: var(--text); font-weight: 600; }
+.reply-to { margin-top: 2px; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-msg { margin-top: 6px; font-size: 15px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-actions.one { grid-template-columns: 1fr; }

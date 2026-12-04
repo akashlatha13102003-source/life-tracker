@@ -559,6 +559,23 @@ await check('Coach note: member replies from Today', async () => {
   expect(await page.locator('.note-card').count() === 0, 'note card leaves Today after the reply');
 });
 
+await check('Coach: replies show on your own Today, and Seen updates while viewing', async () => {
+  const members = [{ uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: { notes: [
+    { id: 'n1', text: 'Shoulders tomorrow', at: now - 3600e3, from: 'Bharat', seen: false },
+    { id: 'n2', text: 'Hi Ravi', at: now - 7200e3, from: 'Bharat', seen: true, reply: 'Hi coach', replyAt: now - 60000 }] } }];
+  await openMembers(members);
+  await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('.tabbar'); await sleep(1500);
+  expect(/Hi coach/.test(await page.locator('.replies-card').innerText()), 'reply card on Today');
+  await page.locator('.replies-card .reply-item').first().click(); await sleep(1000);
+  await page.evaluate(() => { const all = JSON.parse(localStorage.getItem('lt-demo-members')); all[0].data.notes[0].seen = true; localStorage.setItem('lt-demo-members', JSON.stringify(all)); document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(800);
+  const sent = (await page.locator('.note-sent').allInnerTexts()).join(' | ').replace(/\s+/g, ' ');
+  expect(/Shoulders tomorrow Seen/.test(sent), `Seen updated while viewing: ${sent}`);
+  await page.locator('[data-action="member-exit"]').first().click(); await sleep(700);
+  await page.locator('[data-action="replies-seen"]').click(); await sleep(600);
+  expect(await page.locator('.replies-card').count() === 0, 'Got it hides the replies card');
+});
+
 await check('Admin dashboard: replies, personal records, weight and sleep charts', async () => {
   const dk = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const members = [{ uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: {

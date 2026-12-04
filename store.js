@@ -99,6 +99,10 @@ function localStore(onChange) {
       m.data.settings = { ...(m.data.settings ?? {}), ...patch };
       localStorage.setItem('lt-demo-members', JSON.stringify(all));
     },
+    async loadMemberCol(id, col) {
+      const m = demoMembers().find((x) => x.uid === id);
+      return Array.isArray(m?.data?.[col]) ? m.data[col] : [];
+    },
     async loadMember(id) {
       const m = demoMembers().find((x) => x.uid === id);
       const out = emptyData();
@@ -246,6 +250,11 @@ async function cloudStore(onChange) {
       return F.deleteDoc(ref);
     },
     memberSettings: (id, patch) => F.setDoc(F.doc(db, 'users', id), { settings: patch }, { merge: true }),
+    // One collection of a member (e.g. their notes), for cheap refreshes.
+    async loadMemberCol(id, col) {
+      const snap = await F.getDocs(F.collection(db, 'users', id, col));
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    },
     async loadMember(id) {
       const out = emptyData();
       await Promise.all(MEMBER_COLLECTIONS.map(async (c) => {
