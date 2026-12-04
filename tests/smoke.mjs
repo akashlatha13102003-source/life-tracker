@@ -440,6 +440,7 @@ await check('Super admin assigns members; an admin sees only theirs; members see
   await act('admin-add');
   await page.locator('#sheet-root input[name=who][value="m1"]').check({ force: true });
   await page.locator('#sheet-root button[type=submit]').first().click(); await sleep(800);
+  expect(/^\s*Y\s+You/.test(await page.locator('#sheet-root .pick-row').first().innerText()), 'the super admin can tick themself ("You" listed first)');
   for (const id of ['m2', 'm3']) await page.locator(`#sheet-root input[name=m][value="${id}"]`).check({ force: true });
   await page.locator('#sheet-root button[type=submit]').first().click(); await sleep(800);
   const roles = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-roles')));

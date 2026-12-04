@@ -73,6 +73,7 @@ function localStore(onChange) {
     async getRoles() { return demoRoles(); },
     async setRoles(roles) { localStorage.setItem('lt-demo-roles', JSON.stringify(roles)); },
     async setCoach(id, coach) {
+      if (id === 'local') { data.coach = coach ?? null; saved = { ...(saved ?? {}), coach: data.coach }; persist(); return; }
       const all = demoMembers();
       const m = all.find((x) => x.uid === id);
       if (!m) throw new Error('Member not found');

@@ -5836,13 +5836,15 @@ function adminAssignSheet(adminUid) {
   if (role !== 'super' || rolesMissing()) { toast(NEED_RULES, true); return; }
   const a = roles.admins?.[adminUid];
   if (!a) return;
-  const people = (memberList ?? []).filter((m) => m.uid !== adminUid);
+  // You (the super admin) can be coached too: you're listed first as "You".
+  const me = store.user?.uid && store.user.uid !== adminUid ? [{ uid: store.user.uid, email: store.user.email ?? '', self: true }] : [];
+  const people = [...me, ...(memberList ?? []).filter((m) => m.uid !== adminUid)];
   const others = (uid) => { const o = adminOf(uid); return o && o !== adminUid ? roles.admins[o].name : null; };
   openSheet(`${a.name}’s members`, `
     <p class="muted small" style="margin:0 0 12px">Tick the members ${esc(a.name)} looks after. A member has one coach, so ticking someone moves them from their current coach.</p>
     <section class="card">${people.map((m) => `<label class="row pick-row"><input type="checkbox" name="m" value="${esc(m.uid)}" ${(a.members ?? []).includes(m.uid) ? 'checked' : ''}>
-      <div class="avatar sm">${esc(memberName(m.email)[0])}</div>
-      <div class="row-main"><div class="row-title">${esc(memberName(m.email))}</div><div class="row-sub">${others(m.uid) ? `Now with ${esc(others(m.uid))}` : esc(m.email)}</div></div>
+      <div class="avatar sm">${esc(m.self ? 'Y' : memberName(m.email)[0])}</div>
+      <div class="row-main"><div class="row-title">${m.self ? 'You' : esc(memberName(m.email))}</div><div class="row-sub">${others(m.uid) ? `Now with ${esc(others(m.uid))}` : m.self ? `${esc(a.name)} can guide your training too` : esc(m.email)}</div></div>
       <span class="pick-check">${icon('check', 18, 2.6)}</span></label>`).join('') || emptyState('people', 'No members yet.')}</section>
   `, (form) => {
     const picked = [...form.querySelectorAll('input[name=m]:checked')].map((x) => x.value);
