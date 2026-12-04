@@ -47,6 +47,29 @@ async function mapLimit(list, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); } }));
   return out;
 }
+/* ---------------- muscle groups (same six groups as the app's "This week" strip) ---------------- */
+const MUSCLES = ['Chest', 'Back', 'Biceps', 'Triceps', 'Shoulders', 'Legs', 'Abs', 'Forearms', 'Cardio'];
+const GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Abs'];
+const GROUP_SHORT = { Chest: 'Ch', Back: 'Ba', Shoulders: 'Sh', Arms: 'Ar', Legs: 'Le', Abs: 'Ab' };
+const GROUP_OF = { Chest: 'Chest', Back: 'Back', Shoulders: 'Shoulders', Biceps: 'Arms', Triceps: 'Arms', Forearms: 'Arms', Legs: 'Legs', Abs: 'Abs' };
+const GUESS = [
+  [/bench|chest|pec|push-?up|fly|flye|dips?\b/i, 'Chest'], [/curl|tricep|pushdown|skull|extension.*(arm|elbow)|wrist/i, 'Arms'],
+  [/squat|lunge|leg |legs|deadlift|calf|glute|hip thrust|hamstring|quad|step-?up|adduct/i, 'Legs'],
+  [/row|pull-?up|pulldown|chin-?up|lat |lats|shrug|back ext/i, 'Back'], [/shoulder|overhead|military|lateral|delt|raise|arnold|face pull/i, 'Shoulders'],
+  [/crunch|plank|abs?\b|sit-?up|oblique|twist|leg raise|core/i, 'Abs'],
+];
+const groupOf = (e) => (e.muscle === 'Cardio' ? null : GROUP_OF[e.muscle] ?? GUESS.find(([re]) => re.test(e.name ?? ''))?.[1] ?? null);
+const TRAINED_SETS = 2; // a group counts as trained once it has 2+ working sets this week
+/** Working sets per group in finished workouts since `from`. */
+function groupSets(done, from) {
+  const out = Object.fromEntries(GROUPS.map((g) => [g, 0]));
+  for (const w of done) {
+    if (w.at < from) continue;
+    for (const e of w.exercises ?? []) { const g = groupOf(e); if (g) out[g] += workSets(e).filter((x) => (x.reps || 0) > 0).length; }
+  }
+  return out;
+}
+
 const coachOf = (m) => m.coach?.name ?? Object.values(roles?.admins ?? {}).find((a) => (a.members ?? []).includes(m.uid))?.name ?? null;
 const myName = () => roles?.admins?.[store.user?.uid]?.name ?? memberName(store.user?.email);
 
@@ -69,8 +92,10 @@ function summarize(m, d) {
     const e = new Date(s); e.setDate(e.getDate() + 7);
     return { start: s.getTime(), n: done.filter((w) => w.at >= s.getTime() && w.at < e.getTime()).length };
   });
+  const groups = groupSets(done, weekStart);
   return {
-    done, last, daysSince,
+    done, last, daysSince, groups,
+    muscles: GROUPS.filter((g) => groups[g] >= TRAINED_SETS).length,
     lastWorkout: last?.at ?? 0,
     week: done.filter((w) => w.at >= weekStart).length,
     month: done.filter((w) => w.at >= monthStart).length,
@@ -200,12 +225,26 @@ function overviewView() {
       <div class="card"><h2>Needs a nudge</h2>${attention.length ? attention.map((m) => `<div class="list-row click" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, m.s.never ? 'No workouts yet' : `Last workout ${ago(m.s.lastWorkout)}`)}</div>${m.s.never ? '<span class="chip">Never</span>' : `<span class="chip bad">${m.s.daysSince} days</span>`}</div>`).join('') : '<div class="empty">Everyone trained in the last 5 days 🎉</div>'}</div>
       <div class="card"><h2>Most active this week</h2>${active.length ? active.map((m) => `<div class="list-row click" data-member="${esc(m.uid)}"><div class="grow">${whoRow(m, `${m.s.minutesWeek} min`)}</div><span class="chip ok">${plural(m.s.week, 'workout')}</span></div>`).join('') : '<div class="empty">No workouts yet this week.</div>'}</div>
     </div>
+    ${missedCard(ok)}
     <div class="card" style="margin-top:14px"><h2>Workouts per week · all your members</h2>${bars(weeks)}</div>`;
 }
+/** Which muscle groups the members who trained this week haven't hit yet. */
+function missedCard(ok) {
+  const trainedWeek = ok.filter((m) => m.s.week > 0);
+  if (!trainedWeek.length) return '';
+  const rows = GROUPS.map((g) => ({ g, who: trainedWeek.filter((m) => m.s.groups[g] < TRAINED_SETS) }))
+    .filter((r) => r.who.length).sort((a, b) => b.who.length - a.who.length);
+  return `<div class="card" style="margin-top:14px"><h2>Muscles missed this week</h2>
+    <p class="faint small" style="margin:-4px 0 8px">Of the ${plural(trainedWeek.length, 'member')} who trained since Monday. A group counts after ${TRAINED_SETS} working sets.</p>
+    ${rows.map((r) => `<div class="list-row miss-row"><b class="miss-g">${r.g}</b><div class="grow small">${r.who.slice(0, 6).map((m) => `<button class="link" data-member="${esc(m.uid)}">${esc(memberName(m.email))}</button>`).join(', ')}${r.who.length > 6 ? ` <span class="faint">+${r.who.length - 6}</span>` : ''}</div><span class="chip ${r.who.length === trainedWeek.length ? 'bad' : 'warn'}">${r.who.length} of ${trainedWeek.length}</span></div>`).join('') || '<div class="empty">Everyone hit every group 💪</div>'}</div>`;
+}
+
+/** Six small pills, lit for the groups trained this week (2+ working sets). */
+const musclePills = (groups) => `<span class="mg" title="${esc(GROUPS.map((g) => `${g}: ${plural(groups[g], 'set')}`).join(' · '))}">${GROUPS.map((g) => `<i class="${groups[g] >= TRAINED_SETS ? 'on' : ''}" aria-label="${g} ${groups[g] >= TRAINED_SETS ? 'trained' : 'not trained'}">${GROUP_SHORT[g]}</i>`).join('')}</span>`;
 
 /* ---------------- members table ---------------- */
 const COLS = [
-  ['name', 'Member'], ['coach', 'Coach'], ['lastSeen', 'Opened app'], ['lastWorkout', 'Last workout'], ['week', 'This week'],
+  ['name', 'Member'], ['coach', 'Coach'], ['lastSeen', 'Opened app'], ['lastWorkout', 'Last workout'], ['week', 'This week'], ['muscles', 'Muscles (week)'],
   ['month', 'This month'], ['minutesWeek', 'Minutes (week)'], ['kg', 'Weight'], ['sleep', 'Sleep (7 d)'], ['whoop', 'WHOOP'],
 ];
 const sortVal = (m, k) => (k === 'name' ? memberName(m.email).toLowerCase() : k === 'coach' ? (coachOf(m) ?? '~').toLowerCase() : k === 'lastSeen' ? m.lastSeen || 0 : m.s?.[k] ?? -1);
@@ -246,6 +285,7 @@ function membersView() {
           coach: coachOf(m) ? `<span class="chip coach">${esc(coachOf(m))}</span>` : '<span class="faint">No coach</span>',
           lastSeen: esc(ago(m.lastSeen)),
           lastWorkout: !s ? '<span class="faint">couldn’t load</span>' : s.never ? '<span class="faint">Never</span>' : s.idle ? `<span class="chip bad">${s.daysSince} days ago</span>` : esc(ago(s.lastWorkout)),
+          muscles: s ? musclePills(s.groups) : '–',
           week: s?.week ?? '–', month: s?.month ?? '–', minutesWeek: s?.minutesWeek ?? '–',
           kg: s?.kg != null ? `${fmtKg(s.kg)} kg${s.kgChange != null ? ` <span class="faint">${s.kgChange > 0 ? '+' : ''}${s.kgChange}</span>` : ''}` : '–',
           sleep: s?.sleep != null ? `${s.sleep} h` : '–',
@@ -263,12 +303,6 @@ function detailView() {
   if (!m) return '<button class="btn back" data-go="members">← Members</button><div class="empty">Member not found.</div>';
   const s = m.s; const d = m.d;
   if (!s) return `<button class="btn back" data-go="members">← Members</button><div class="empty">Couldn’t load ${esc(memberName(m.email))}: ${esc(m.err)}</div>`;
-  const routines = Object.fromEntries((d.routines ?? []).map((r) => [r.id, r.name]));
-  const plan = d.settings?.plan ?? {};
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const planText = plan.mode === 'rotation'
-    ? `Rotation: ${(plan.order ?? []).map((id) => routines[id]).filter(Boolean).join(' → ') || 'not set'}`
-    : days.map((dd, i) => `${dd}: ${plan.days?.[i] === 'rest' ? 'Rest' : routines[plan.days?.[i]] ?? '–'}`).join(' · ');
   const notes = [...(d.notes ?? [])].sort((a, b) => b.at - a.at).slice(0, 8);
   return `<button class="btn back" data-go="members">← Members</button>
     <div class="detail-head"><div class="avatar">${esc(memberName(m.email)[0])}</div>
@@ -283,15 +317,181 @@ function detailView() {
       <div class="card stat"><b class="num">${s.sleep != null ? `${s.sleep} h` : '–'}</b><span>Sleep (7-day average)</span></div>
       ${s.whoop != null ? `<div class="card stat"><b class="num">${s.whoop}%</b><span>WHOOP recovery</span></div>` : ''}
     </div>
-    <div class="card" style="margin-bottom:14px"><h2>Workouts per week</h2>${bars(s.weeks)}</div>
+    <div class="grid two" style="margin-bottom:14px">
+      <div class="card"><h2>Workouts per week</h2>${bars(s.weeks)}</div>
+      <div class="card"><h2>Muscles this week</h2>${muscleBars(s.groups)}</div>
+    </div>
+    <div class="grid two" style="margin-bottom:14px">
+      <div class="card"><div class="card-head"><h2>Plan</h2><button class="btn" data-act="plan-edit" data-uid="${esc(m.uid)}">✎ Edit plan</button></div>${planSummary(d)}</div>
+      <div class="card"><div class="card-head"><h2>Routines</h2><button class="btn" data-act="rt-new" data-uid="${esc(m.uid)}">+ New routine</button></div>
+        ${sortedOf(d).map((r) => `<div class="list-row click" data-act="rt-edit" data-uid="${esc(m.uid)}" data-rid="${esc(r.id)}"><div class="grow"><b>${esc(r.name)}</b><div class="faint small">${esc((r.exercises ?? []).map((e) => `${e.name} ${e.sets}×${repsText(e)}`).join(' · ') || 'No exercises')}</div></div><span class="btn small">Edit</span></div>`).join('') || '<div class="faint">No routines yet. Make one with + New routine, or share one of yours.</div>'}</div>
+    </div>
     <div class="grid two">
       <div class="card"><h2>Recent workouts</h2>${s.done.slice(0, 10).map((w) => `<div class="list-row"><div class="grow"><b>${esc(w.routine || (w.muscles ?? []).join(' · ') || w.type)}</b><div class="faint small">${esc(new Date(w.at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }))}</div></div>
           <span class="muted num">${w.minutes ?? 0} min${w.type === 'Gym' ? ` · ${plural(sum(w.exercises ?? [], (e) => workSets(e).length), 'set')}` : ''}</span></div>`).join('') || '<div class="empty">No workouts yet.</div>'}</div>
       <div class="grid" style="align-content:start">
-        <div class="card"><h2>Plan</h2><div class="muted">${esc(planText)}</div></div>
         <div class="card"><h2>Coach notes</h2>${notes.map((n) => `<div class="note-row"><div>${esc(n.text)}</div><div class="faint small">${esc(n.from ?? '')} · ${esc(ago(n.at))} · ${n.seen ? '<span style="color:#5ed15e">Seen ✓</span>' : 'Not seen yet'}</div></div>`).join('') || '<div class="faint">No notes yet.</div>'}</div>
       </div>
     </div>`;
+}
+
+/* ---------------- a member's muscles, plan and routines ---------------- */
+function muscleBars(groups) {
+  const max = Math.max(10, ...GROUPS.map((g) => groups[g]));
+  return `<div class="mbars">${GROUPS.map((g) => {
+    const n = groups[g]; const on = n >= TRAINED_SETS;
+    return `<div class="mbar"><span>${g}</span><div class="track"><i class="${on ? 'on' : ''}" style="width:${(n / max) * 100}%"></i></div><b class="num ${on ? '' : 'miss'}">${n ? plural(n, 'set') : 'Missed'}</b></div>`;
+  }).join('')}</div><p class="faint small" style="margin:8px 0 0">Working sets since Monday. Green = trained (${TRAINED_SETS}+ sets).</p>`;
+}
+const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const sortedOf = (d) => [...(d.routines ?? [])].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+const setCount = (e) => Math.min(10, Math.max(1, Math.round(Number(e.sets)) || 1));
+function repsPerSet(e) {
+  const list = Array.isArray(e.repsList) ? e.repsList : [];
+  return Array.from({ length: setCount(e) }, (_, j) => list[j] ?? list[list.length - 1] ?? e.reps ?? 10);
+}
+const repsText = (e) => { const l = repsPerSet(e).map((r) => Math.round(Number(r)) || 0); return l.every((r) => r === l[0]) ? String(l[0]) : l.join('·'); };
+function planSummary(d) {
+  const plan = d.settings?.plan ?? {};
+  const byId = Object.fromEntries((d.routines ?? []).map((r) => [r.id, r.name]));
+  if (plan.mode === 'rotation') {
+    const order = (plan.order ?? []).filter((id) => byId[id]);
+    return `<div class="muted small" style="margin-bottom:8px">Rotation · ${plan.perWeek ?? order.length} gym days a week, in this order:</div>
+      ${order.map((id, i) => `<div class="plan-line"><span class="plan-k">${String.fromCharCode(65 + i)}</span><b>${esc(byId[id])}</b></div>`).join('') || '<div class="faint">No routines in the rotation yet.</div>'}`;
+  }
+  return DAY_LONG.map((day, i) => {
+    const v = plan.days?.[i];
+    const txt = v === 'rest' ? '<span class="faint">Rest day</span>' : byId[v] ? `<b>${esc(byId[v])}</b>` : '<span class="faint">Not planned</span>';
+    return `<div class="plan-line"><span class="plan-k">${day.slice(0, 3)}</span>${txt}</div>`;
+  }).join('');
+}
+
+function planModal(uid) {
+  const m = members.find((x) => x.uid === uid);
+  if (!m?.d) return;
+  const routines = sortedOf(m.d);
+  if (!routines.length) { toast(`${memberName(m.email)} has no routines yet. Make one first with + New routine.`, true); return; }
+  const plan = m.d.settings?.plan ?? {};
+  const rot = plan.mode === 'rotation';
+  const opts = (sel, extra) => `${extra}${routines.map((r) => `<option value="${esc(r.id)}" ${sel === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}`;
+  const order = (plan.order ?? []).filter((id) => routines.some((r) => r.id === id));
+  modal(`<h2>${esc(memberName(m.email))}’s plan</h2><p>Saved straight to their app. They see it on Today and in Plan.</p>
+    <div class="seg"><label><input type="radio" name="mode" value="fixed" ${rot ? '' : 'checked'}> Same days every week</label><label><input type="radio" name="mode" value="rotation" ${rot ? 'checked' : ''}> Rotation (A → B → C)</label></div>
+    <div class="plan-form" data-part="fixed" ${rot ? 'hidden' : ''}>${DAY_LONG.map((day, i) => { const v = plan.days?.[i] ?? ''; return `<label class="plan-row"><span>${day}</span><select name="d${i}">${opts(v, `<option value="" ${!v ? 'selected' : ''}>Not planned</option><option value="rest" ${v === 'rest' ? 'selected' : ''}>Rest day</option>`)}</select></label>`; }).join('')}</div>
+    <div class="plan-form" data-part="rotation" ${rot ? '' : 'hidden'}>${Array.from({ length: 6 }, (_, i) => `<label class="plan-row"><span>${String.fromCharCode(65 + i)}</span><select name="o${i}">${opts(order[i] ?? '', `<option value="">${i ? '—' : 'Pick a routine'}</option>`)}</select></label>`).join('')}
+      <label class="plan-row"><span>Gym days a week</span><input type="number" name="perWeek" min="1" max="7" value="${esc(plan.perWeek ?? Math.max(1, Math.min(7, order.length || 3)))}"></label></div>`, {
+    label: 'Save plan',
+    run: async (form) => {
+      const mode = form.querySelector('input[name=mode]:checked').value;
+      const days = DAY_LONG.map((_, i) => form[`d${i}`].value || null);
+      const nextOrder = Array.from({ length: 6 }, (_, i) => form[`o${i}`].value).filter(Boolean);
+      if (mode === 'rotation' && !nextOrder.length) { toast('Pick at least one routine for the rotation', true); return false; }
+      const perWeek = Math.min(7, Math.max(1, Math.round(Number(form.perWeek.value)) || nextOrder.length || 3));
+      await store.memberSettings(uid, { plan: { days, mode, order: nextOrder, perWeek } });
+      toast(`${memberName(m.email)}’s plan saved`);
+      await reloadSome([uid]);
+      return true;
+    },
+  });
+  const form = document.querySelector('#modal-root form');
+  form.addEventListener('change', (e) => {
+    if (e.target.name !== 'mode') return;
+    form.querySelectorAll('[data-part]').forEach((p) => { p.hidden = p.dataset.part !== e.target.value; });
+  });
+}
+
+/* Exercise names for the routine editor: the photo library plus what the member already logged. */
+let libNames = null;
+const LIB_GROUP = { chest: 'Chest', lats: 'Back', 'middle back': 'Back', 'lower back': 'Back', traps: 'Back', shoulders: 'Shoulders', neck: 'Shoulders', biceps: 'Biceps', triceps: 'Triceps', forearms: 'Forearms', quadriceps: 'Legs', hamstrings: 'Legs', glutes: 'Legs', calves: 'Legs', adductors: 'Legs', abductors: 'Legs', abdominals: 'Abs' };
+async function loadLibNames() {
+  if (libNames) return libNames;
+  try {
+    const db = await (await fetch('../exercises-db.json')).json();
+    libNames = new Map(db.exercises.map((x) => [x.n, x.c === 'cardio' ? 'Cardio' : LIB_GROUP[x.p?.[0]] ?? 'Chest']));
+  } catch { libNames = new Map(); }
+  return libNames;
+}
+const exRow = (e = {}, i = '') => `<div class="rx-row" data-i="${i}">
+  <input name="ex" list="ex-names" placeholder="Exercise" value="${esc(e.name ?? '')}" maxlength="60" aria-label="Exercise">
+  <select name="grp" aria-label="Muscle group">${MUSCLES.map((g) => `<option ${(e.muscle ?? 'Chest') === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
+  <input name="sets" type="number" min="1" max="10" value="${setCount(e.sets ? e : { sets: 3 })}" aria-label="Sets">
+  <input name="reps" placeholder="10 or 12,10,8" value="${esc(e.name ? repsText(e).replace(/·/g, ',') : '10')}" aria-label="Reps per set">
+  <button type="button" class="rx-del" aria-label="Remove exercise">×</button></div>`;
+
+async function routineEditModal(uid, rid = null) {
+  const m = members.find((x) => x.uid === uid);
+  if (!m?.d) return;
+  const r = rid ? (m.d.routines ?? []).find((x) => x.id === rid) : null;
+  if (rid && !r) return;
+  const lib = await loadLibNames();
+  const known = new Map(lib);
+  for (const w of m.d.workouts ?? []) for (const e of w.exercises ?? []) if (e.name && MUSCLES.includes(e.muscle)) known.set(e.name, e.muscle);
+  modal(`<h2>${r ? 'Edit routine' : 'New routine'} · ${esc(memberName(m.email))}</h2>
+    <p>Saved straight to their app${r ? '. Their past workouts don’t change' : ''}.</p>
+    <input name="name" class="rx-name" placeholder="Routine name, e.g. Push day" maxlength="40" value="${esc(r?.name ?? '')}">
+    <div class="rx-head"><span>Exercise</span><span>Muscle</span><span>Sets</span><span>Reps per set</span><span></span></div>
+    <div class="rx-list">${(r?.exercises ?? [{}]).map((e, i) => exRow(e, r ? i : '')).join('')}</div>
+    <button type="button" class="btn" data-rx="add">+ Add exercise</button>
+    ${r ? '<button type="button" class="btn danger rx-delete" data-rx="delete">Delete routine</button>' : ''}
+    <datalist id="ex-names">${[...known.keys()].sort().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`, {
+    label: r ? 'Save routine' : 'Create routine',
+    run: async (form) => {
+      const name = form.name.value.trim().slice(0, 40);
+      if (!name) { toast('Give the routine a name', true); return false; }
+      const rows = [...form.querySelectorAll('.rx-row')];
+      const exercises = [];
+      for (const row of rows) {
+        const exName = row.querySelector('[name=ex]').value.trim().slice(0, 60);
+        if (!exName) continue;
+        const sets = Math.min(10, Math.max(1, Math.round(Number(row.querySelector('[name=sets]').value)) || 1));
+        const typed = row.querySelector('[name=reps]').value.split(/[,·\s/]+/).map((x) => Math.round(Number(x))).filter((x) => x > 0).map((x) => Math.min(100, x));
+        const list = Array.from({ length: sets }, (_, j) => typed[j] ?? typed[typed.length - 1] ?? 10);
+        const same = list.every((x) => x === list[0]);
+        const out = { name: exName, muscle: row.querySelector('[name=grp]').value, sets, reps: list[0], ...(same ? {} : { repsList: list }) };
+        const old = row.dataset.i !== '' ? r?.exercises?.[Number(row.dataset.i)] : null;
+        if (old && old.name === exName) {
+          if (typeof old.timed === 'boolean') out.timed = old.timed;
+          // Keep a superset pair only when its partner is still the next exercise.
+          if (old.link && rows[rows.indexOf(row) + 1]?.dataset.i === String(Number(row.dataset.i) + 1)) out.link = true;
+        }
+        exercises.push(out);
+      }
+      if (!exercises.length) { toast('Add at least one exercise', true); return false; }
+      if (exercises.at(-1).link) delete exercises.at(-1).link;
+      if (r) await store.memberWrite(uid, 'update', 'routines', r.id, { name, exercises });
+      else await store.memberWrite(uid, 'set', 'routines', makeId(), { name, exercises, createdAt: Date.now() });
+      toast(r ? `${name} saved` : `${name} added to ${memberName(m.email)}’s routines`);
+      await reloadSome([uid]);
+      return true;
+    },
+  });
+  const form = document.querySelector('#modal-root form');
+  const list = form.querySelector('.rx-list');
+  form.addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('rx-del')) { b.closest('.rx-row').remove(); if (!list.children.length) list.insertAdjacentHTML('beforeend', exRow()); }
+    else if (b.dataset.rx === 'add') { list.insertAdjacentHTML('beforeend', exRow()); list.lastElementChild.querySelector('[name=ex]').focus(); }
+    else if (b.dataset.rx === 'delete') {
+      if (!confirm(`Delete ${r.name} from ${memberName(m.email)}’s routines? Their past workouts stay.`)) return;
+      try {
+        await store.memberWrite(uid, 'delete', 'routines', r.id);
+        const plan = m.d.settings?.plan;
+        if (plan && ((plan.days ?? []).includes(r.id) || (plan.order ?? []).includes(r.id))) {
+          await store.memberSettings(uid, { plan: { days: Array.from({ length: 7 }, (_, i) => (plan.days?.[i] === r.id ? null : plan.days?.[i] ?? null)), mode: plan.mode ?? 'fixed', order: (plan.order ?? []).filter((id) => id !== r.id), perWeek: plan.perWeek ?? 3 } });
+        }
+        document.getElementById('modal-root').innerHTML = '';
+        toast(`${r.name} deleted`);
+        await reloadSome([uid]);
+      } catch (err) { toast(`Couldn’t delete: ${err?.message ?? err}`, true); }
+    }
+  });
+  // Picking a known exercise fills in its muscle group.
+  form.addEventListener('change', (e) => {
+    if (e.target.name !== 'ex') return;
+    const g = known.get(e.target.value.trim());
+    if (g) e.target.closest('.rx-row').querySelector('[name=grp]').value = g;
+  });
 }
 
 /* ---------------- admins (super admin only) ---------------- */
@@ -416,10 +616,10 @@ function pickPersonModal(title, text, exclude, onPick) {
 /* ---------------- CSV export ---------------- */
 function exportCsv() {
   const rows = filtered();
-  const head = ['Name', 'Email', ...(role === 'super' ? ['Coach'] : []), 'Opened app', 'Last workout', 'Workouts this week', 'Workouts this month', 'Minutes this week', 'Weight kg', 'Weight change this week', 'Sleep avg 7d (h)', 'WHOOP recovery %'];
+  const head = ['Name', 'Email', ...(role === 'super' ? ['Coach'] : []), 'Opened app', 'Last workout', 'Workouts this week', 'Muscles trained this week', 'Workouts this month', 'Minutes this week', 'Weight kg', 'Weight change this week', 'Sleep avg 7d (h)', 'WHOOP recovery %'];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = rows.map((m) => [memberName(m.email), m.email, ...(role === 'super' ? [coachOf(m) ?? ''] : []), m.lastSeen ? new Date(m.lastSeen).toISOString().slice(0, 10) : '',
-    m.s?.lastWorkout ? new Date(m.s.lastWorkout).toISOString().slice(0, 10) : '', m.s?.week ?? '', m.s?.month ?? '', m.s?.minutesWeek ?? '', m.s?.kg ?? '', m.s?.kgChange ?? '', m.s?.sleep ?? '', m.s?.whoop ?? ''].map(q).join(','));
+    m.s?.lastWorkout ? new Date(m.s.lastWorkout).toISOString().slice(0, 10) : '', m.s?.week ?? '', m.s ? GROUPS.filter((g) => m.s.groups[g] >= TRAINED_SETS).join(' ') : '', m.s?.month ?? '', m.s?.minutesWeek ?? '', m.s?.kg ?? '', m.s?.kgChange ?? '', m.s?.sleep ?? '', m.s?.whoop ?? ''].map(q).join(','));
   const blob = new Blob([[head.map(q).join(','), ...lines].join('\n')], { type: 'text/csv' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -465,6 +665,9 @@ document.addEventListener('click', async (e) => {
   else if (act === 'bulk-routine') routineModal([...state.selected]);
   else if (act === 'note-one') noteModal([uid]);
   else if (act === 'routine-one') routineModal([uid]);
+  else if (act === 'plan-edit') planModal(uid);
+  else if (act === 'rt-new') routineEditModal(uid);
+  else if (act === 'rt-edit') routineEditModal(uid, el.dataset.rid);
   else if (act === 'admin-members') adminMembersModal(uid);
   else if (act === 'admin-add') {
     pickPersonModal('Make an admin', 'Pick the person. Next you choose which members they look after.', Object.keys(roles?.admins ?? {}), async (m) => {

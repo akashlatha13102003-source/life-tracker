@@ -509,6 +509,46 @@ await check('Admin dashboard: overview, members table, note to many, admins', as
   await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
 });
 
+await check('Admin dashboard: muscles this week, edit a member’s routine and plan', async () => {
+  const members = [
+    { uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: { workouts: [done('r1', 0, [ex('Bench press', 'Chest', [[60, 8], [60, 8], [20, 10, true]]), ex('Squat', 'Legs', [[80, 5]])])], settings: {} } },
+  ];
+  await seed({ settings: {} });
+  await page.evaluate((m) => { localStorage.setItem('lt-demo-members', JSON.stringify(m)); localStorage.removeItem('lt-demo-roles'); localStorage.removeItem('lt-demo-as'); }, members);
+  await page.goto(`${BASE}/admin/?t=${Date.now()}#members`);
+  await page.waitForSelector('tbody tr', { timeout: 15000 }); await sleep(300);
+  const lit = await page.locator('tbody .mg i.on').allInnerTexts();
+  expect(lit.join() === 'Ch', `only Chest lit (Legs had 1 set, warm-up not counted): ${lit}`);
+  await page.locator('tbody tr[data-member="m1"] td:nth-child(2)').click(); await sleep(400);
+  const bars = (await page.locator('.mbars').innerText()).replace(/\s+/g, ' ');
+  expect(/Chest 2 sets/.test(bars) && /Legs 1 set/.test(bars) && /Back Missed/.test(bars), `muscle bars: ${bars}`);
+  // New routine with different reps per set.
+  await page.locator('[data-act="rt-new"]').click(); await sleep(400);
+  await page.locator('.modal input[name=name]').fill('Push day');
+  await page.locator('.modal .rx-row [name=ex]').first().fill('Incline press');
+  await page.locator('.modal .rx-row [name=sets]').first().fill('3');
+  await page.locator('.modal .rx-row [name=reps]').first().fill('12,10,8');
+  await page.locator('.modal button[type=submit]').click(); await sleep(700);
+  let d = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members'))[0].data);
+  const r = d.routines?.[0];
+  expect(r?.name === 'Push day' && r.exercises[0].sets === 3 && r.exercises[0].repsList.join() === '12,10,8', `routine saved: ${JSON.stringify(r)}`);
+  // Put it on Monday and Thursday, Tuesday rest.
+  await page.locator('[data-act="plan-edit"]').click(); await sleep(400);
+  await page.locator('.modal select[name=d0]').selectOption(r.id);
+  await page.locator('.modal select[name=d1]').selectOption('rest');
+  await page.locator('.modal select[name=d3]').selectOption(r.id);
+  await page.locator('.modal button[type=submit]').click(); await sleep(700);
+  d = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members'))[0].data);
+  expect(JSON.stringify(d.settings.plan.days) === JSON.stringify([r.id, 'rest', null, r.id, null, null, null]) && d.settings.plan.mode === 'fixed', `plan saved: ${JSON.stringify(d.settings.plan)}`);
+  // Deleting the routine also takes it off the plan.
+  page.once('dialog', (dlg) => dlg.accept());
+  await page.locator('[data-act="rt-edit"]').click(); await sleep(400);
+  await page.locator('.modal [data-rx="delete"]').click(); await sleep(800);
+  d = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members'))[0].data);
+  expect(!d.routines.length && !d.settings.plan.days.includes(r.id), `routine deleted and off the plan: ${JSON.stringify(d.settings.plan)}`);
+  await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('nav[aria-label="Sections"]');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });
