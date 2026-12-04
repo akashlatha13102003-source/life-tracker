@@ -57,6 +57,8 @@ const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)')
 /* ================= Icons (simple line set) ================= */
 
 const ICONS = {
+  chat: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5z"/><path d="M8 8.5h8M8 12h5"/>',
+  swap: '<path d="M7 4 3 8l4 4"/><path d="M3 8h13a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8a4 4 0 0 1-4-4"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
   share: '<path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -205,6 +207,11 @@ const normName = (n) => clean(n).toLowerCase();
 const titleCase = (n) => clean(n).toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
 const fmtKg = (v) => `${Math.round(v * 10) / 10}`;
 const setText = (e, s) => (isCardio(e) ? `${s.reps} min` : isTimed(e) ? `${s.kg > 0 ? `${fmtKg(s.kg)} kg · ` : ''}${fmtSecs(s.reps)}` : s.kg > 0 ? `${fmtKg(s.kg)} kg × ${s.reps}` : `${s.reps} reps`);
+/* Effort per set (optional): Easy / Good / Hard / Max, stored as rpe 6 / 8 / 9 / 10 on the set. */
+const RPE_OPTS = [[6, 'Easy'], [8, 'Good'], [9, 'Hard'], [10, 'Max']];
+const rpeLabel = (v) => (v >= 10 ? 'Max' : v >= 9 ? 'Hard' : v >= 7 ? 'Good' : 'Easy');
+/** Hard sets tire a muscle a bit more, easy ones a bit less. */
+const rpeFactor = (v) => (!v ? 1 : v >= 10 ? 1.25 : v >= 9 ? 1.12 : v <= 6 ? 0.9 : 1);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** "4 × 8 @ 60 kg, 1 × 6 @ 65 kg": groups back-to-back identical sets. */
 function summariseSets(e, sets) {
@@ -393,6 +400,80 @@ const meter = (frac, color) => {
   return `<div class="meter" style="--c:${color}"><div style="transform:scaleX(${start})" data-scale="${f}"></div></div>`;
 };
 
+/* ---------- Today charts with a period switch: 7D · 1M · 3M · 6M · 1Y ---------- */
+const CHART_PERIODS = [['7d', '7D'], ['1m', '1M'], ['3m', '3M'], ['6m', '6M'], ['1y', '1Y']];
+// Remembered on this phone per chart (a viewing preference, not data).
+const chartPeriod = (() => { try { return { train: '7d', money: '7d', ...JSON.parse(localStorage.getItem('lt-chart-period') ?? '{}') }; } catch { return { train: '7d', money: '7d' }; } })();
+const monthShort = (t) => new Date(t).toLocaleDateString('en-IN', { month: 'short' });
+
+/** Time slices for a period: days (7D, 1M), weeks (3M, 6M) or months (1Y), oldest first, the current one last. */
+function chartBuckets(period) {
+  const today = startOfDay();
+  const out = [];
+  if (period === '7d' || period === '1m') {
+    const n = period === '7d' ? 7 : 30;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const a = new Date(today); a.setDate(a.getDate() - i);
+      const b = new Date(a); b.setDate(b.getDate() + 1);
+      const k = n - 1 - i;
+      out.push({ start: a.getTime(), end: b.getTime(), tip: i === 0 ? 'Today' : fmtDay(a),
+        label: n === 7 ? weekday(a) : (k % 5 === 4 || i === 0 ? String(a.getDate()) : '') });
+    }
+    return out;
+  }
+  if (period === '3m' || period === '6m') {
+    const n = period === '3m' ? 13 : 26;
+    const thisWeek = startOfWeek();
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const a = new Date(thisWeek); a.setDate(a.getDate() - i * 7);
+      const b = new Date(a); b.setDate(b.getDate() + 7);
+      const prev = out[out.length - 1];
+      const newMonth = !prev || new Date(prev.start).getMonth() !== a.getMonth();
+      out.push({ start: a.getTime(), end: b.getTime(), tip: i === 0 ? 'This week' : `Week of ${fmtDate(a)}`, label: newMonth ? monthShort(a) : '' });
+    }
+    return out;
+  }
+  for (let i = 11; i >= 0; i -= 1) {
+    const a = new Date(today.getFullYear(), today.getMonth() - i, 1);
+    const b = new Date(a.getFullYear(), a.getMonth() + 1, 1);
+    out.push({ start: a.getTime(), end: b.getTime(), tip: i === 0 ? 'This month' : a.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }), label: monthShort(a).slice(0, 3) });
+  }
+  return out;
+}
+
+/** A Today chart card with its period chips, bars and a one-line summary. */
+function periodChartCard(kind, title, color, items, valueOf, fmt, unit, summary) {
+  const period = chartPeriod[kind] ?? '7d';
+  const buckets = chartBuckets(period);
+  const values = buckets.map((bk) => sum(items.filter((x) => x.at >= bk.start && x.at < bk.end), valueOf));
+  const max = Math.max(...values, 0);
+  const maxIdx = values.lastIndexOf(max);
+  const n = buckets.length;
+  const cols = values.map((v, i) => {
+    const h = max > 0 && v > 0 ? Math.max((v / max) * 100, 4) : 0;
+    const label = `${fmt(v)}${unit ? ` ${unit}` : ''}`;
+    return `<div class="col" tabindex="0" role="listitem" aria-label="${esc(buckets[i].tip)}: ${esc(label)}" data-tip="${esc(label)}" data-sub="${esc(buckets[i].tip)}">
+      <div class="col-val">${i === maxIdx && v > 0 ? esc(fmt(v)) : ''}</div>
+      <div class="col-track"><div class="col-bar ${i === n - 1 ? 'now' : ''}" style="height:${h}%;--c:${color}"></div></div>
+    </div>`;
+  }).join('');
+  const total = sum(values, (v) => v);
+  const chips = CHART_PERIODS.map(([p, l]) => `<button type="button" class="pchip press" data-action="chart-period" data-k="${kind}" data-p="${p}" aria-pressed="${p === period}">${l}</button>`).join('');
+  return `<section class="card period-chart" data-chart="${kind}">
+    <div class="card-head"><div class="card-title">${esc(title)}</div><div class="pchips" role="group" aria-label="${esc(title)} period">${chips}</div></div>
+    <div class="cols${n > 7 ? ' dense' : ''}" role="list" style="grid-template-columns:repeat(${n},1fr)">${cols}${max === 0 ? '<div class="chart-empty">Nothing logged in this period</div>' : ''}</div>
+    <div class="col-days" style="grid-template-columns:repeat(${n},1fr)">${buckets.map((bk, i) => `<span class="${i === n - 1 ? 'today' : ''}">${esc(bk.label)}</span>`).join('')}</div>
+    ${max > 0 ? `<p class="chart-sum">${summary(total, period, buckets)}</p>` : ''}
+    <div class="tip" hidden><strong></strong><span></span></div>
+  </section>`;
+}
+/** "avg 34 min a day" / "avg 3.2 h a week" / "avg 14 h a month", from the period total. */
+function chartAverage(total, period, buckets, fmt) {
+  const per = period === '7d' || period === '1m' ? 'a day' : period === '1y' ? 'a month' : 'a week';
+  return `avg ${fmt(total / buckets.length)} ${per}`;
+}
+const fmtMinutes = (m) => (m >= 120 ? `${Math.round((m / 60) * 10) / 10} h` : `${Math.round(m)} min`);
+
 /** Seven-day column chart (single series: title names it, no legend). */
 function columns(values, days, color, fmt, unit) {
   const max = Math.max(...values, 0);
@@ -482,11 +563,20 @@ function todayView() {
   const st = streak(finished);
   const dateLabel = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 
-  const metric = (tab, label, iconName, color, frac, value, of) => `
+  const wkChange = weightWeekChange();
+  const trendLine = wkChange ? (() => {
+    const dir = towardGoal(wkChange.from, wkChange.to);
+    const c = wkChange.diff === 0 || dir === null ? 'var(--text-2)' : dir ? 'var(--good)' : '#ff7b7b';
+    // The tile is narrow: short form here ("−0.7 kg / wk"); the weight card keeps the full sentence.
+    const short = wkChange.diff === 0 ? 'Same as last wk' : `${wkChange.diff > 0 ? '+' : '−'}${fmtKg(Math.abs(wkChange.diff))} kg / wk`;
+    return `<div class="metric-trend num" style="--s:${c}" title="${esc(weekChangeText(wkChange))}" aria-label="${esc(weekChangeText(wkChange))}">${esc(short)}</div>`;
+  })() : '';
+  const metric = (tab, label, iconName, color, frac, value, of, extra = '') => `
     <button class="metric press" ${tab === 'weight' ? 'data-action="weight-open"' : `data-tab="${tab}"`} style="--c:${color}" aria-label="${esc(label)}: ${esc(value)} ${esc(of)}">
       <div class="ring">${dial(frac, color, { size: 58, stroke: 6, gradient: false, id: tab })}<div class="ring-icon">${icon(iconName, 18)}</div></div>
       <div class="metric-value num">${esc(value)}</div>
       <div class="metric-of">${esc(of)}</div>
+      ${extra}
       <div class="metric-label">${esc(label)}</div>
     </button>`;
 
@@ -494,6 +584,7 @@ function todayView() {
     ${head(dateLabel, viewing ? memberName(viewing.email) : 'Today', `${isOwner && !viewing ? `<button class="icon-btn press" data-action="members" aria-label="Members console">${icon('people', 20)}</button>` : ''}<button class="icon-btn press chat-btn" data-tab="chat" aria-label="Ask the AI assistant">${icon('spark', 20, 1.9)}</button>${settingsBtn}`)}
     <div class="stack">
       ${live ? liveBanner(live) : ''}
+      ${coachNotesCard()}
       <section class="card hero recovery-card" style="--glow:color-mix(in srgb, ${rec.color} 35%, transparent)">
         <div class="eyebrow">Recovery${rec.whoop ? ' · WHOOP' : ''}</div>
         <div class="dial-wrap">${dial(rec.score / 100, rec.color, { id: 'score' })}
@@ -511,7 +602,7 @@ function todayView() {
       <div class="metrics">
         ${metric('train', 'Train', 'train', 'var(--train)', trainP, `${minsToday}`, `of ${s.trainGoal} min`)}
         ${viewing ? '' : metric('money', overToday ? 'Over' : 'Spent', 'money', overToday ? 'var(--critical)' : 'var(--money)', clamp01(spentToday / allowance), shortRupees(spentToday), `of ${shortRupees(allowance)}/day`)}
-        ${metric('weight', wt.label, 'scale', wt.ok ? 'var(--good)' : 'var(--goal)', wt.ring, wt.value, wt.of)}
+        ${metric('weight', wt.label, 'scale', wt.ok ? 'var(--good)' : 'var(--goal)', wt.ring, wt.value, wt.of, trendLine)}
       </div>
 
       ${viewing ? '' : `<div class="quick">
@@ -520,15 +611,16 @@ function todayView() {
         <button class="press" data-action="weight-add" style="--c:var(--goal)">${icon('scale', 16, 2.2)}Weigh in</button>
       </div>`}
 
-      <section class="card">
-        <div class="card-head"><div class="card-title">Training minutes</div><div class="card-sub">Last 7 days</div></div>
-        ${columns(mins, days, 'var(--train)', (v) => `${v}`, 'min')}
-      </section>
+      ${coachNotesAdminCard()}
+      ${weeklyReviewCard()}
+      ${thisWeekStrip()}
+      ${backupNudge()}
 
-      ${viewing ? '' : `<section class="card">
-        <div class="card-head"><div class="card-title">Spending</div><div class="card-sub">Last 7 days</div></div>
-        ${columns(spend, days, 'var(--money)', shortRupees, '')}
-      </section>`}
+      ${periodChartCard('train', 'Training minutes', 'var(--train)', finished, (w) => w.minutes || 0, (v) => `${Math.round(v)}`, 'min',
+        (total, p, b) => `Total <b>${fmtMinutes(total)}</b> · ${chartAverage(total, p, b, fmtMinutes)}`)}
+
+      ${viewing ? '' : periodChartCard('money', 'Spending', 'var(--money)', d.expenses, (e) => e.amount || 0, shortRupees, '',
+        (total, p, b) => `Total <b>${rupees(total)}</b> · ${chartAverage(total, p, b, (v) => rupees(Math.round(v)))}`)}
 
       ${d.goals.length ? `<section class="card">
         <div class="card-head"><div class="card-title">Goals</div>
@@ -539,6 +631,250 @@ function todayView() {
             ${meter(goalProgress(g), goalColor(g))}</div>`).join('')}
       </section>` : ''}
     </div>`;
+}
+
+/* ---------- Weekly review (Monday to Wednesday, about the week just finished) ---------- */
+
+// What to add when a muscle is short of its weekly sets.
+const REGION_TIPS = {
+  upperchest: 'add incline work', lowerchest: 'add flat presses or dips', frontdelt: 'add overhead presses', sidedelt: 'add lateral raises',
+  reardelt: 'add face pulls or rear-delt flyes', uppertraps: 'add shrugs', traps: 'add rows or face pulls', lats: 'add pull-downs or pull-ups',
+  midback: 'add rows', lowerback: 'add back extensions', biceps: 'add curls', triceps: 'add pushdowns or dips', forearms: 'add wrist curls or carries',
+  upperabs: 'add crunches', lowerabs: 'add leg raises', obliques: 'add side planks or twists', hipflexors: 'add knee raises',
+  glutes: 'add hip thrusts', quads: 'add squats or leg press', hamstrings: 'add leg curls or RDLs', adductors: 'add adductor work', calves: 'add calf raises',
+};
+/** Monday 00:00 of the week `back` weeks ago (0 = this week). */
+const weekStartBack = (back) => { const d = startOfWeek(); d.setDate(d.getDate() - 7 * back); return d; };
+/** Gym sessions you planned per week (routines on your weekly plan). */
+/** The routines one week of your plan holds (rotation: the next ones in order, as many as you train per week). */
+function plannedRoutines() {
+  if (!isRotation()) return planDays().map(routineById).filter(Boolean);
+  const order = rotationOrder();
+  if (!order.length) return [];
+  const start = Math.max(0, order.indexOf(rotationNext()?.id));
+  return Array.from({ length: rotationPerWeek() }, (_, k) => routineById(order[(start + k) % order.length]));
+}
+const plannedPerWeek = () => plannedRoutines().length;
+const isGymDone = (w) => w.type === 'Gym' && (w.exercises ?? []).some((e) => workSets(e).some((x) => x.reps > 0));
+
+/** Heaviest kg per exercise in workouts finished before a moment. */
+function bestBefore(t) {
+  const best = {};
+  for (const w of doneWorkouts()) {
+    if (w.at >= t) continue;
+    for (const e of w.exercises ?? []) {
+      if (noLoad(e)) continue;
+      for (const s of workSets(e)) if (s.kg > 0) best[normName(e.name)] = Math.max(best[normName(e.name)] ?? 0, s.kg);
+    }
+  }
+  return best;
+}
+/** Average hours of sleep logged between two moments (check-ins, or WHOOP on days without one). */
+function avgSleep(from, to) {
+  const a = dayKey(from); const b = dayKey(to - 1);
+  const byDay = {};
+  for (const w of data().whoop ?? []) if (w.day >= a && w.day <= b && Number(w.sleepH) > 0) byDay[w.day] = Number(w.sleepH);
+  for (const c of data().checkins ?? []) if (c.day >= a && c.day <= b && Number(c.sleep) > 0) byDay[c.day] = Number(c.sleep);
+  const vals = Object.values(byDay);
+  return vals.length ? { h: sum(vals, (v) => v) / vals.length, nights: vals.length } : null;
+}
+
+/** Everything the weekly review needs about one week (back = 1 → last week). */
+function weekReview(back = 1) {
+  const start = weekStartBack(back); const end = weekStartBack(back - 1);
+  const prevStart = weekStartBack(back + 1);
+  const ws = doneWorkouts().filter((w) => w.at >= start.getTime() && w.at < end.getTime());
+  const gym = ws.filter(isGymDone);
+  const cur = trainingTotals(start.getTime(), end.getTime());
+  const prev = trainingTotals(prevStart.getTime(), start.getTime());
+  // New PRs: heavier than anything before that week.
+  const before = bestBefore(start.getTime());
+  const prs = new Map();
+  for (const w of ws) {
+    for (const e of w.exercises ?? []) {
+      if (noLoad(e)) continue;
+      const key = normName(e.name);
+      const top = Math.max(0, ...workSets(e).map((x) => x.kg || 0));
+      if (before[key] !== undefined && top > before[key] && top > (prs.get(key)?.kg ?? 0)) prs.set(key, { name: e.name, kg: top });
+    }
+  }
+  // Under-trained: muscles you plan to train (or trained in the 4 weeks before) that missed their weekly set target.
+  // Only muscles a plan exercise (or a recent set) trains directly, so helper muscles don't crowd the list.
+  const done = regionSets(start, end);
+  const planMain = new Set(plannedRoutines().flatMap((r) => r.exercises.flatMap((e) => musclesFor(e.name, e.muscle).p)));
+  const recentMain = new Set(setEvents().filter((ev) => ev.at >= weekStartBack(back + 4).getTime() && ev.at < start.getTime()).flatMap((ev) => ev.m.p));
+  const hasPlan = planMain.size > 0;
+  const ranges = regionRanges();
+  const short = MAP_REGIONS
+    .filter((r) => REGION_TIPS[r.id] && (hasPlan ? planMain : recentMain).has(r.id))
+    .map((r) => ({ id: r.id, name: r.name, done: done[r.id], target: ranges[r.id]?.[0] ?? 0 }))
+    .filter((x) => x.target > 0 && x.done < x.target)
+    .sort((a, b) => a.done / a.target - b.done / b.target)
+    .slice(0, 3);
+  return {
+    start, end, key: dayKey(start), gym: gym.length, other: ws.length - gym.length, planned: plannedPerWeek(),
+    cur, prev, prs: [...prs.values()].sort((a, b) => b.kg - a.kg), short, checked: hasPlan || recentMain.size > 0,
+    sleep: avgSleep(start.getTime(), end.getTime()),
+  };
+}
+
+/** Up/down badge comparing two numbers (e.g. this week's sets vs the week before). */
+function deltaBadge(a, b) {
+  if (!b && !a) return '<span class="delta flat">–</span>';
+  if (!b) return `<span class="delta up">${icon('up', 11, 2.6)}New</span>`;
+  const pct = Math.round(((a - b) / b) * 100);
+  return pct === 0 ? '<span class="delta flat">Same</span>'
+    : `<span class="delta ${pct > 0 ? 'up' : 'down'}">${icon(pct > 0 ? 'up' : 'down', 11, 2.6)}${Math.abs(pct)}%</span>`;
+}
+
+/** Shown Monday to Wednesday until dismissed: how last week went and what to fix this week. */
+function weeklyReviewCard() {
+  if (dayIndex() > 2) return '';
+  const r = weekReview(1);
+  if (settings().reviewSeen === r.key) return '';
+  if (!r.cur.sessions && !r.planned) return '';
+  const tile = (label, value, foot) => `<div class="rv-tile"><div class="rv-val num">${value}</div><div class="rv-lbl">${esc(label)}</div>${foot ? `<div class="rv-foot">${foot}</div>` : ''}</div>`;
+  const hit = r.planned && r.gym >= r.planned;
+  return `<section class="card review-card">
+    <div class="card-head"><div class="row-main"><div class="eyebrow" style="color:var(--goal)">${icon('calendar', 13, 2.2)} Weekly review</div>
+      <div class="card-title">Week of ${esc(fmtDate(r.start))}</div></div>
+      ${viewing ? '' : `<button type="button" class="x-btn press" data-action="review-dismiss" data-k="${esc(r.key)}" aria-label="Hide this week's review">${icon('x', 18)}</button>`}</div>
+    <div class="rv-grid">
+      ${tile('Workouts', `${r.gym}${r.planned ? `<small>/${r.planned}</small>` : ''}`, r.planned ? `<span class="delta ${hit ? 'up' : 'flat'}">${hit ? `${icon('check', 11, 2.8)}Plan done` : `${r.planned - r.gym > 0 ? `${r.planned - r.gym} missed` : ''}`}</span>` : r.other ? `<span class="faint">+${r.other} other</span>` : '')}
+      ${tile('Sets', String(r.cur.sets), deltaBadge(r.cur.sets, r.prev.sets))}
+      ${tile('Volume kg', shortKg(r.cur.volume), deltaBadge(r.cur.volume, r.prev.volume))}
+      ${r.sleep ? tile('Avg sleep', esc(fmtSleep(r.sleep.h)).replace(' h', '<small>h</small>').replace(' m', '<small>m</small>'), `<span class="faint">${plural(r.sleep.nights, 'night')}</span>`)
+        : tile('New PRs', String(r.prs.length), '')}
+    </div>
+    ${r.prs.length ? `<div class="rv-line">${icon('trophy', 15, 2.2)}<span><b>${r.prs.length === 1 ? 'New PR' : `${r.prs.length} new PRs`}:</b> ${r.prs.slice(0, 3).map((p) => `${esc(p.name)} ${fmtKg(p.kg)} kg`).join(' · ')}${r.prs.length > 3 ? ` +${r.prs.length - 3} more` : ''}</span></div>` : ''}
+    ${r.short.length ? `<div class="rv-sub">Short of weekly sets</div>${r.short.map((x) => `<div class="rv-short">
+        <span class="rv-dot"></span><span><b>${esc(x.name)}</b> ${fmtSets(x.done)} of ${x.target} sets: ${esc(REGION_TIPS[x.id])}</span></div>`).join('')}`
+      : r.checked && r.cur.sets ? `<div class="rv-line good">${icon('check', 15, 2.6)}<span>Every muscle you train hit its weekly set target.</span></div>` : ''}
+    ${r.cur.sets === 0 && r.planned ? `<p class="muted small" style="margin-top:10px">No workouts last week. A fresh start this week: even one session counts.</p>` : ''}
+  </section>`;
+}
+
+/* ---------- "This week" strip on Today ---------- */
+
+const SHORT_DAY = (i) => DAY_NAMES[i].slice(0, 3);
+/** The next planned gym session: { routine, when } ("Today", "Tomorrow", "Thu"), or null. */
+function nextPlanned() {
+  if (isRotation()) { const r = rotationNext(); return r ? { routine: r, when: '' } : null; }
+  const days = planDays();
+  const today = dayIndex();
+  const doneToday = Boolean(activeSession()) || doneWorkouts().some((w) => isToday(w.at) && isGymDone(w));
+  for (let k = doneToday ? 1 : 0; k <= 7; k += 1) {
+    const r = routineById(days[(today + k) % 7]);
+    if (r) return { routine: r, when: k === 0 ? 'Today' : k === 1 ? 'Tomorrow' : SHORT_DAY((today + k) % 7) };
+  }
+  return null;
+}
+
+// The six muscle groups for the "This week" strip, built from the detailed muscles.
+const WEEK_GROUPS = [
+  ['Chest', ['upperchest', 'lowerchest']],
+  ['Back', ['lats', 'midback', 'lowerback', 'traps']],
+  ['Shoulders', ['frontdelt', 'sidedelt', 'reardelt', 'uppertraps']],
+  ['Arms', ['biceps', 'triceps', 'forearms']],
+  ['Legs', ['quads', 'hamstrings', 'glutes', 'calves', 'adductors', 'hipflexors']],
+  ['Abs', ['upperabs', 'lowerabs', 'obliques']],
+];
+/**
+ * Monday–Thursday: the groups trained so far this week. Friday–Sunday: the groups not trained yet,
+ * so there's time to catch up before the week ends. A group counts once it has 2+ sets this week.
+ */
+function weekMusclesCell(cell) {
+  const sets = regionSets(startOfWeek(), new Date(Date.now() + 60000));
+  const trained = WEEK_GROUPS.filter(([, ids]) => sum(ids, (r) => sets[r] ?? 0) >= 2).map(([g]) => g);
+  const list = (names) => `<span class="tw-list">${names.slice(0, 3).join(' · ')}${names.length > 3 ? ` <i>+${names.length - 3}</i>` : ''}</span>`;
+  const open = 'data-tab="train"';
+  if (dayIndex() >= 4) {
+    const missed = WEEK_GROUPS.map(([g]) => g).filter((g) => !trained.includes(g));
+    return missed.length
+      ? cell('alert', 'var(--warning)', 'Missed so far', list(missed), open)
+      : cell('check', 'var(--good)', 'Muscles', '<span class="tw-list">All done ✓</span>', open);
+  }
+  return cell('body', 'var(--train)', 'Trained', trained.length ? list(trained) : '<i>Nothing yet</i>', open);
+}
+
+function thisWeekStrip() {
+  const ws = doneWorkouts();
+  const weekStart = startOfWeek().getTime();
+  const gym = ws.filter((w) => w.at >= weekStart && isGymDone(w)).length;
+  const other = ws.filter((w) => w.at >= weekStart && !isGymDone(w)).length;
+  const planned = plannedPerWeek();
+  if (!ws.length && !planned) return '';
+  const next = nextPlanned();
+  const cell = (ic, color, label, value, attrs = '') => `<${attrs ? 'button type="button"' : 'div'} class="tw-cell${attrs ? ' press' : ''}" style="--c:${color}" ${attrs}>
+      <small>${icon(ic, 12, 2.4)}${esc(label)}</small><b class="num">${value}</b></${attrs ? 'button' : 'div'}>`;
+  return `<section class="card tw-strip" aria-label="This week">
+    ${cell('gym', 'var(--train)', 'This week', `${gym}${planned ? `<i> of ${planned}</i>` : `<i> ${gym === 1 ? 'workout' : 'workouts'}</i>`}${other ? `<i> +${other}</i>` : ''}`)}
+    ${weekMusclesCell(cell)}
+    ${next ? cell('calendar', 'var(--water)', next.when ? `Next · ${next.when}` : 'Next up', esc(next.routine.name), 'data-tab="plan"')
+      : cell('calendar', 'var(--text-3)', 'Next', '<i>Not planned</i>', 'data-tab="plan"')}
+  </section>`;
+}
+
+/* ---------- Coach notes: an admin leaves a short note, the member sees it on Today ---------- */
+// Saved at users/{member}/notes/{id} as { text, at, from, seen }. Needs the "coach notes" database rule.
+
+const NOTE_MAX = 300;
+const sortedNotes = () => [...(data().notes ?? [])].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+
+/** Member: unread notes from the coach, newest first, until they tap "Got it". */
+function coachNotesCard() {
+  if (viewing) return '';
+  return sortedNotes().filter((n) => !n.seen).slice(0, 3).map((n) => `<section class="card note-card">
+      <div class="note-head"><span class="note-ic">${icon('chat', 15, 2.2)}</span>
+        <div class="row-main"><div class="note-from">Note from ${esc(n.from || 'your coach')}</div><div class="row-sub">${esc(fmtAgo(n.at))}</div></div></div>
+      <p class="note-text">${esc(n.text)}</p>
+      <button type="button" class="btn ghost press note-ok" data-action="note-seen" data-id="${esc(n.id)}">${icon('check', 16, 2.4)}Got it</button>
+    </section>`).join('');
+}
+
+/** Admin, while viewing a member: write a note and see whether earlier ones were read. */
+function coachNotesAdminCard() {
+  if (!viewing) return '';
+  const list = sortedNotes().slice(0, 3);
+  return `<section class="card">
+    <div class="card-head"><div class="row-main"><div class="card-title">Coach notes</div>
+      <div class="card-sub">${esc(memberName(viewing.email))} sees them on Today</div></div></div>
+    ${list.map((n) => `<div class="note-sent"><p>${esc(n.text)}</p>
+      <span class="small ${n.seen ? 'note-seen' : 'faint'}">${n.seen ? `${icon('check', 13, 2.6)}Seen` : 'Not seen yet'} · ${esc(fmtAgo(n.at))}</span></div>`).join('')}
+    <button type="button" class="btn tint press" style="--c:var(--train);margin-top:${list.length ? 12 : 0}px" data-action="note-write">${icon('chat', 18, 2.2)}Write a note</button>
+  </section>`;
+}
+
+function noteSheet() {
+  if (!viewing) return;
+  openSheet(`Note to ${memberName(viewing.email)}`, `
+    ${field('Your note', `<textarea name="text" rows="4" maxlength="${NOTE_MAX}" placeholder="e.g. Great squats this week! Add 2.5 kg next time."></textarea>`)}
+    <p class="muted small" style="margin-top:10px">They’ll see it on their Today screen until they tap “Got it”.</p>
+  `, (form, f) => {
+    const text = clean(f.get('text'), NOTE_MAX);
+    if (!text) { toast('Write a note first', true); return false; }
+    sendNote(text);
+  }, 'Send', 'var(--train)');
+  setTimeout(() => document.querySelector('.sheet textarea[name=text]')?.focus(), 80);
+}
+
+async function sendNote(text) {
+  const v = viewing;
+  if (!v) return;
+  const id = makeId();
+  const email = store.user?.email ?? '';
+  const note = { text, at: Date.now(), from: email.includes('@') ? memberName(email) : 'Coach', seen: false };
+  try {
+    await store.memberWrite(v.uid, 'set', 'notes', id, note);
+  } catch (err) {
+    logProblem('Coach note', err);
+    const denied = err?.code === 'permission-denied' || /permission|insufficient/i.test(err?.message ?? '');
+    toast(denied ? 'Couldn’t send: the database rules don’t allow coach notes yet. Add the coach-notes rule in Firebase.' : `Couldn’t send the note: ${err?.message ?? err}`, true);
+    return;
+  }
+  v.data.notes = [...(v.data.notes ?? []), { id, ...note }];
+  toast(`Note sent to ${memberName(v.email)}`);
+  if (viewing?.uid === v.uid) render();
 }
 
 /* ---------- Workout clock with pause ---------- */
@@ -593,12 +929,12 @@ function trainView() {
       ${live ? liveBanner(live) : `
       <section class="card start-card">
         <div class="tile-icon" style="--c:var(--train);width:52px;height:52px;border-radius:16px">${icon('gym', 26)}</div>
-        ${planned ? `<div class="row-main"><div class="eyebrow" style="color:var(--water)">Today's plan${doneToday ? ' · done' : ''}</div><div class="card-title">${esc(planned.name)}</div>
+        ${planned ? `<div class="row-main"><div class="eyebrow" style="color:var(--water)">${isRotation() ? 'Next in rotation' : `Today's plan${doneToday ? ' · done' : ''}`}</div><div class="card-title">${esc(planned.name)}</div>
           <div class="card-sub">${esc(`${routineMuscles(planned).join(' · ')} · ${plural(planned.exercises.length, 'exercise')} · ${plural(routineSets(planned), 'set')}`)}</div></div>
         <button class="btn tint press" style="--c:var(--train);margin-top:14px" data-action="start-routine" data-id="${esc(planned.id)}">${icon('bolt', 18, 2.2)}Start ${esc(planned.name)}</button>
         <button class="btn ghost press" style="margin-top:10px" data-action="start-session">${icon('gym', 18)}Pick muscles instead</button>`
         : `<div class="row-main"><div class="card-title">Gym session</div>
-          <div class="card-sub">${planDays()[dayIndex()] === 'rest' ? 'Rest day in your plan. Train anyway, or pick a routine.' : sortedRoutines().length ? 'Nothing planned today. Start a workout, then save it to your plan.' : "Pick today's muscles, then log every set as you go."}</div></div>
+          <div class="card-sub">${restToday() ? 'Rest day in your plan. Train anyway, or pick a routine.' : sortedRoutines().length ? 'Nothing planned today. Start a workout, then save it to your plan.' : "Pick today's muscles, then log every set as you go."}</div></div>
         <button class="btn tint press" style="--c:var(--train);margin-top:14px" data-action="start-session">${icon('bolt', 18, 2.2)}Start workout</button>`}
         <button class="btn ghost press" style="margin-top:10px" data-action="quick-log">${icon('run', 18)}Log run, walk, yoga…</button>
         <button class="text-btn" style="margin:6px auto 0;display:flex;align-items:center;gap:6px" data-action="backfill">${icon('calendar', 16)}Log a past gym session</button>
@@ -1078,7 +1414,7 @@ const shortKg = (v) => (v >= 10000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, ''
  * One series plotted against real dates (entries can be days apart), with an optional
  * dashed goal line. pts: [{ at, v }] oldest first.
  */
-function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compact = false, id = 'lc' } = {}) {
+function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compact = false, id = 'lc', avg = false } = {}) {
   if (pts.length < 2) {
     return `<div class="pchart-empty">${icon('up', 22, 1.6)}<span>${pts.length ? 'Log one more entry to see your trend line.' : 'No entries yet.'}</span></div>`;
   }
@@ -1097,6 +1433,9 @@ function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compa
   for (let v = lo; v <= hi + 1e-9; v += step) ticks.push(Math.round(v * 100) / 100);
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
   const area = `${line} L${x(t1).toFixed(1)},${H - B} L${x(t0).toFixed(1)},${H - B} Z`;
+  // 7-day average: each point is the mean of the entries in the 7 days up to it (smooths water and food swings).
+  const avgPts = avg && pts.length >= 3 ? rollingAvg(pts) : null;
+  const avgLine = avgPts ? avgPts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ') : '';
   const fmtD = (t) => new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
   const many = pts.length > 30;
   const gid = `lcfill-${id}`;
@@ -1111,13 +1450,22 @@ function lineChart(pts, { color = 'var(--goal)', goal = null, unit = 'kg', compa
       <path d="${area}" fill="url(#${gid})"/>
       ${hasGoal ? `<line class="pgoal" x1="${L}" x2="${W - R}" y1="${y(goal).toFixed(1)}" y2="${y(goal).toFixed(1)}"/>
         <text class="pgoal-label" x="${W - R}" y="${(y(goal) - 5).toFixed(1)}" text-anchor="end">Goal ${fmtKg(goal)} ${esc(unit)}</text>` : ''}
-      <path class="pline" d="${line}"/>
+      <path class="pline${avgPts ? ' raw' : ''}" d="${line}"/>
+      ${avgPts ? `<path class="pavg" d="${avgLine}"/>` : ''}
       ${pts.map((p, i) => `<circle class="pdot ${i === pts.length - 1 ? 'last' : ''}" cx="${x(p.at).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${i === pts.length - 1 ? 5 : many ? 2 : 3.5}"/>`).join('')}
       ${pts.map((p) => `<circle class="pt-hit" tabindex="0" cx="${x(p.at).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${many ? 8 : 14}"
-        data-tip="${esc(`${fmtKg(p.v)} ${unit}`)}" data-sub="${esc(fmtDay(p.at))}"/>`).join('')}
+        data-tip="${esc(`${fmtKg(p.v)} ${unit}`)}" data-sub="${esc(`${fmtDay(p.at)}${avgPts ? ` · 7-day avg ${fmtKg(Math.round(avgPts[pts.indexOf(p)].v * 10) / 10)}` : ''}`)}"/>`).join('')}
     </svg>
+    ${avgPts ? `<div class="pavg-key"><span><i class="k-avg"></i>7-day average</span><span><i class="k-raw"></i>Weigh-ins</span></div>` : ''}
     <div class="tip" hidden><strong></strong><span></span></div>
   </div>`;
+}
+/** For each point, the average of all points in the 7 days up to and including it. */
+function rollingAvg(pts, days = 7) {
+  return pts.map((p) => {
+    const win = pts.filter((q) => q.at <= p.at && q.at > p.at - days * 86400000);
+    return { at: p.at, v: sum(win, (q) => q.v) / win.length };
+  });
 }
 
 /* ---------- Body weight ---------- */
@@ -1145,6 +1493,21 @@ function weightChange(from, to, suffix = '') {
   const meaning = dir === null ? '' : dir ? ' (toward goal)' : ' (away from goal)';
   return `<span class="status" style="--s:${color}">${icon(d > 0 ? 'up' : d < 0 ? 'down' : 'minus', 14, 2.4)}${esc(text)}<span class="sr-only">${meaning}</span></span>`;
 }
+
+/**
+ * Change in your 7-day average weight: the last 7 days vs the 7 days before.
+ * { from, to, diff } or null when either week has no weigh-in.
+ */
+function weightWeekChange(now = Date.now()) {
+  const W = 7 * 86400000;
+  const inWin = (a, b) => (data().weights ?? []).filter((w) => w.at > a && w.at <= b).map((w) => w.kg);
+  const cur = inWin(now - W, now); const prev = inWin(now - 2 * W, now - W);
+  if (!cur.length || !prev.length) return null;
+  const from = sum(prev, (v) => v) / prev.length; const to = sum(cur, (v) => v) / cur.length;
+  return { from, to, diff: Math.round((to - from) * 10) / 10 };
+}
+/** Short text like "−0.4 kg this week" (avg vs the week before). */
+const weekChangeText = (c) => (c.diff === 0 ? 'Same as last week' : `${c.diff > 0 ? '+' : '−'}${fmtKg(Math.abs(c.diff))} kg this week`);
 
 /* Maintenance range: daily weight swings of 0.5–1 kg are normal (water, food), so being within
    ± band of the goal counts as "on target". */
@@ -1197,13 +1560,14 @@ function weightCard() {
         <div><div class="bw-num num">${fmtKg(last.kg)}<small> kg</small></div>
           <div class="row-sub">${esc(isToday(last.at) ? 'Today' : fmtDay(last.at))}</div></div>
         <div class="bw-chips">
+          ${weightWeekChange() ? weightChange(weightWeekChange().from, weightWeekChange().to, ' this week') : ''}
           ${monthAgo && monthAgo !== last ? weightChange(monthAgo.kg, last.kg, ' in 30 days') : ''}
           ${goal ? (inWeightRange(last.kg)
             ? `<span class="status" style="--s:var(--good)">${icon('check', 14, 2.4)}In range</span>${weightStatus().streakText ? `<span class="faint small">${esc(weightStatus().streakText.replace('In your weight range for ', 'for '))}</span>` : ''}`
             : `<span class="faint small num">${fmtKg(Math.round((Math.abs(last.kg - goal) - weightBand()) * 10) / 10)} kg outside your range</span>`) : ''}
         </div>
       </div>
-      ${lineChart(recent.length >= 2 ? recent.map((w) => ({ at: w.at, v: w.kg })) : list.slice(-2).map((w) => ({ at: w.at, v: w.kg })), { goal, compact: true, id: 'card' })}`
+      ${lineChart(recent.length >= 2 ? recent.map((w) => ({ at: w.at, v: w.kg })) : list.slice(-2).map((w) => ({ at: w.at, v: w.kg })), { goal, compact: true, id: 'card', avg: true })}`
     : emptyState('scale', 'Log your weight to see your trend and a goal line.')}
     <button class="btn ghost press" style="margin-top:12px" data-action="weight-add">${icon('plus', 18, 2.4)}Log weight</button>
   </section>`;
@@ -1223,7 +1587,8 @@ function weightSheet() {
     </div>
     <section class="card" style="margin-top:12px">
       <div class="card-head"><div class="card-title">Trend</div><div class="card-sub">${goal ? 'Dashed line = goal' : 'All entries'}</div></div>
-      ${lineChart(list.map((w) => ({ at: w.at, v: w.kg })), { goal, id: 'sheet' })}
+      ${lineChart(list.map((w) => ({ at: w.at, v: w.kg })), { goal, id: 'sheet', avg: true })}
+      ${weightWeekChange() ? `<p class="small muted wk-note">7-day average: ${weightChange(weightWeekChange().from, weightWeekChange().to, ' this week')}</p>` : ''}
     </section>
     <div class="field-row" style="margin-top:12px">
       <button type="button" class="btn tint press" style="--c:var(--goal)" data-action="weight-add">${icon('plus', 18, 2.4)}Log weight</button>
@@ -1362,7 +1727,7 @@ function workoutEditor(id) {
       ...e, // keeps seconds mode, superset link and the routine plan
       name: e.name,
       muscle: e.muscle ?? guessMuscle(e.name) ?? 'Chest',
-      sets: exSets(e).map((s) => ({ kg: s.kg || 0, reps: s.reps || 0, ...(s.at ? { at: s.at } : {}), ...(s.warm ? { warm: true } : {}) })),
+      sets: exSets(e).map((s) => ({ kg: s.kg || 0, reps: s.reps || 0, ...(s.at ? { at: s.at } : {}), ...(s.warm ? { warm: true } : {}), ...(s.rpe ? { rpe: s.rpe } : {}) })),
     })),
   };
   openSheet(w ? 'Edit workout' : 'Log past workout', editorBody(), () => saveEditor(), 'Save', 'var(--train)');
@@ -1420,7 +1785,7 @@ function saveEditor() {
   const minutes = Math.round(num(d.minutes));
   if (!(minutes >= 1 && minutes <= 600)) { toast('Duration: 1 to 600 minutes', true); return false; }
   const exercises = d.exercises
-    .map((e) => ({ ...e, sets: e.sets.filter((s) => s.reps > 0).map((s) => ({ kg: e.muscle === 'Cardio' ? 0 : Math.max(0, Math.min(1000, s.kg)), reps: s.reps, at: s.at ?? d.at, ...(s.warm ? { warm: true } : {}) })) }))
+    .map((e) => ({ ...e, sets: e.sets.filter((s) => s.reps > 0).map((s) => ({ kg: e.muscle === 'Cardio' ? 0 : Math.max(0, Math.min(1000, s.kg)), reps: s.reps, at: s.at ?? d.at, ...(s.warm ? { warm: true } : {}), ...(s.rpe && !s.warm ? { rpe: s.rpe } : {}) })) }))
     .filter((e) => e.sets.length);
   if (!exercises.length) { toast('Add at least one set with reps', true); return false; }
   const muscles = [...new Set(exercises.map((e) => e.muscle))];
@@ -1721,7 +2086,29 @@ const planDays = () => { const p = data().settings.plan?.days; return Array.from
 /** The gym workout you finished on a date (latest first), if it has exercises. */
 const gymWorkoutOn = (date) => doneWorkouts().filter((w) => sameDay(w.at, date) && (w.exercises ?? []).some((e) => exSets(e).some((x) => x.reps > 0))).sort((a, b) => b.at - a.at)[0] ?? null;
 const workoutLabel = (w) => w.routine || (w.muscles ?? []).join(' & ') || 'Workout';
-const todaysRoutine = () => routineById(planDays()[dayIndex()]);
+/* Plan modes. settings.plan = { days: [7 weekdays], mode: 'rotation' | undefined (fixed), order: [routine ids], perWeek } */
+const planSettings = () => data().settings.plan ?? {};
+const isRotation = () => planSettings().mode === 'rotation';
+/** The plan with some fields changed (always save the whole plan, so switching modes keeps the other one). */
+const planWith = (patch) => ({ days: planDays(), ...planSettings(), ...patch });
+const rotationOrder = () => (Array.isArray(planSettings().order) ? planSettings().order : []).filter((id) => routineById(id));
+const rotLetter = (i) => String.fromCharCode(65 + (i % 26));
+const routineIdOf = (w) => w.routineId ?? routineForWorkout(w)?.id ?? null;
+/** Rotation: the routine after the last one you finished (A → B → C → A …), whatever the weekday. */
+function rotationNext() {
+  const order = rotationOrder();
+  if (!order.length) return null;
+  let last = null;
+  for (const w of doneWorkouts().filter(isGymDone).sort((a, b) => b.at - a.at).slice(0, 60)) {
+    const id = routineIdOf(w);
+    if (order.includes(id)) { last = id; break; }
+  }
+  return routineById(last ? order[(order.indexOf(last) + 1) % order.length] : order[0]);
+}
+/** Gym sessions per week in rotation mode (for "done of planned" and weekly targets). */
+const rotationPerWeek = () => { const n = Number(planSettings().perWeek); return n >= 1 && n <= 7 ? n : Math.max(1, Math.min(7, rotationOrder().length || 3)); };
+const todaysRoutine = () => (isRotation() ? rotationNext() : routineById(planDays()[dayIndex()]));
+const restToday = () => !isRotation() && planDays()[dayIndex()] === 'rest';
 const routineMuscles = (r) => [...new Set((r?.exercises ?? []).map((e) => e.muscle))];
 const routineSets = (r) => sum(r?.exercises ?? [], (e) => e.sets);
 let planTab = 'schedule';
@@ -1741,8 +2128,12 @@ function planView() {
     </section>`;
 
   let body;
-  if (planTab === 'schedule') {
-    body = `${routines.length ? '' : starter}
+  const modeTabs = routines.length ? `<div class="seg-tabs small plan-mode" role="tablist" aria-label="How your plan repeats">${[['fixed', 'Fixed weekdays'], ['rotation', 'Rotation']].map(([m, l]) => `
+    <button class="press" role="tab" data-action="plan-mode" data-m="${m}" aria-selected="${(isRotation() ? 'rotation' : 'fixed') === m}">${l}</button>`).join('')}</div>` : '';
+  if (planTab === 'schedule' && isRotation()) {
+    body = `${modeTabs}${rotationBody(ws)}`;
+  } else if (planTab === 'schedule') {
+    body = `${routines.length ? modeTabs : starter}
       <span class="label">This week</span>
       ${days.map((id, i) => {
         const r = routineById(id);
@@ -1773,18 +2164,79 @@ function planView() {
   } else {
     body = routines.length ? `${routines.map((r) => {
       const onDays = days.map((id, i) => (id === r.id ? DAY_NAMES[i].slice(0, 3) : null)).filter(Boolean);
+      const rotAt = isRotation() ? rotationOrder().indexOf(r.id) : -1;
       return `<div class="routine-wrap"><button class="card routine-card press" data-action="routine-open" data-id="${esc(r.id)}">
         <div class="goal-top"><div class="row-main"><div class="row-title">${esc(r.name)}</div>
           <div class="row-sub">${esc(routineMuscles(r).join(' · '))}</div></div>
           <span class="faint">${icon('right', 18)}</span></div>
         <div class="routine-ex">${r.exercises.slice(0, 4).map((e) => `<span>${e.link || r.exercises[r.exercises.indexOf(e) - 1]?.link ? '<i class="ss-dot" title="Superset"></i>' : ''}${esc(e.name)} <b class="num">${e.sets} × ${repsText(e)}</b></span>`).join('')}${r.exercises.length > 4 ? `<span class="faint">+${r.exercises.length - 4} more</span>` : ''}</div>
-        <div class="goal-meta"><span class="num">${plural(r.exercises.length, 'exercise')} · ${plural(routineSets(r), 'set')}</span><span>${onDays.length ? esc(onDays.join(', ')) : 'Not scheduled'}</span></div>
+        <div class="goal-meta"><span class="num">${plural(r.exercises.length, 'exercise')} · ${plural(routineSets(r), 'set')}</span><span>${isRotation() ? (rotAt >= 0 ? `Rotation ${rotLetter(rotAt)}` : 'Not in rotation') : onDays.length ? esc(onDays.join(', ')) : 'Not scheduled'}</span></div>
       </button>${isOwner ? `<button type="button" class="routine-share press" data-action="routine-share" data-id="${esc(r.id)}">${icon('share', 15, 2)}Share</button>` : ''}</div>`;
     }).join('')}
       <button class="btn ghost press" data-action="routine-new">${icon('plus', 18, 2.4)}New routine</button>` : starter;
   }
-  return `${head(viewing ? `${memberName(viewing.email)}’s weekly routine` : 'Your weekly routine', 'Plan', planTab === 'routines' ? addBtn('routine-new', 'New routine') : '')}
+  return `${head(viewing ? `${memberName(viewing.email)}’s ${isRotation() ? 'rotation' : 'weekly routine'}` : isRotation() ? 'Your rotation' : 'Your weekly routine', 'Plan', planTab === 'routines' ? addBtn('routine-new', 'New routine') : '')}
     <div class="stack">${tabs}${body}</div>`;
+}
+
+/** Plan → Schedule in rotation mode: the order, what's next, and how many sessions a week. */
+function rotationBody(ws) {
+  const order = rotationOrder();
+  const next = rotationNext();
+  const weekStart = startOfWeek().getTime();
+  const doneWeek = ws.filter((w) => w.at >= weekStart && isGymDone(w)).length;
+  const per = rotationPerWeek();
+  const rows = order.map((id, i) => {
+    const r = routineById(id);
+    const isNext = next?.id === id;
+    return `<div class="card row rot-row ${isNext ? 'is-next' : ''}">
+      <span class="rot-letter">${rotLetter(i)}</span>
+      <button type="button" class="row-main rot-open press" data-action="routine-open" data-id="${esc(id)}"><div class="row-title">${esc(r.name)}</div>
+        <div class="row-sub">${esc(`${routineMuscles(r).join(' · ')} · ${plural(r.exercises.length, 'exercise')}`)}</div></button>
+      ${isNext ? '<span class="pill">Next</span>' : ''}
+      <div class="rot-ctrl">
+        <button type="button" class="x-btn press" data-action="rot-move" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(r.name)} up">${icon('up', 16, 2.2)}</button>
+        <button type="button" class="x-btn press" data-action="rot-move" data-i="${i}" data-d="1" ${i === order.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(r.name)} down">${icon('down', 16, 2.2)}</button>
+        <button type="button" class="x-btn press" data-action="rot-remove" data-i="${i}" aria-label="Take ${esc(r.name)} out of the rotation">${icon('x', 16)}</button>
+      </div></div>`;
+  }).join('');
+  const missing = sortedRoutines().filter((r) => !order.includes(r.id));
+  return `<p class="muted small rot-lead">Your routines repeat in order, whatever the weekday. After you finish one, the next one comes up.</p>
+    ${next ? `<section class="card rot-next">
+      <div class="eyebrow" style="color:var(--water)">Next: ${rotLetter(order.indexOf(next.id))}</div>
+      <div class="card-title">${esc(next.name)}</div>
+      <div class="card-sub">${esc(`${routineMuscles(next).join(' · ')} · ${plural(routineSets(next), 'set')}`)}</div>
+      ${!activeSession() && !viewing ? `<button class="btn tint press" style="--c:var(--train);margin-top:12px" data-action="start-routine" data-id="${esc(next.id)}">${icon('bolt', 18, 2.2)}Start ${esc(next.name)}</button>` : ''}
+    </section>` : ''}
+    <span class="label">Order</span>
+    ${rows || `<section class="card">${emptyState('calendar', 'Add routines to your rotation.')}</section>`}
+    ${missing.length ? `<button class="btn ghost press" data-action="rot-add">${icon('plus', 18, 2.4)}Add a routine to the rotation</button>` : ''}
+    <span class="label">Gym sessions per week</span>
+    <div class="seg-tabs small" role="tablist">${[2, 3, 4, 5, 6].map((n) => `
+      <button class="press" role="tab" data-action="rot-per-week" data-n="${n}" aria-selected="${per === n}">${n}</button>`).join('')}</div>
+    <p class="muted small" style="margin-top:8px">This week: ${doneWeek} of ${per} done. Used for your weekly targets and review.</p>`;
+}
+/** Switch between fixed weekdays and rotation. The first switch to rotation starts from your weekly plan's order. */
+function setPlanMode(mode) {
+  if (mode === (isRotation() ? 'rotation' : 'fixed')) return;
+  if (mode !== 'rotation') { write(store.saveSettings({ plan: planWith({ mode: 'fixed' }) }), 'Plan: fixed weekdays'); return; }
+  let order = rotationOrder();
+  if (!order.length) {
+    order = [...new Set(planDays().filter((id) => id && id !== 'rest'))];
+    if (!order.length) order = sortedRoutines().map((r) => r.id);
+  }
+  const perWeek = Number(planSettings().perWeek) || Math.max(2, Math.min(6, planDays().filter((id) => id && id !== 'rest').length || order.length));
+  write(store.saveSettings({ plan: planWith({ mode: 'rotation', order, perWeek }) }), 'Plan: rotation');
+}
+function saveRotation(order, msg) { write(store.saveSettings({ plan: planWith({ order }) }), msg); }
+function rotationAddSheet() {
+  const order = rotationOrder();
+  const missing = sortedRoutines().filter((r) => !order.includes(r.id));
+  openSheet('Add to rotation', `<section class="card">${missing.map((r) => `<button type="button" class="row press" data-action="rot-pick" data-id="${esc(r.id)}">
+      <div class="tile-icon" style="--c:var(--water)">${icon('gym', 19)}</div>
+      <div class="row-main"><div class="row-title">${esc(r.name)}</div><div class="row-sub">${esc(routineMuscles(r).join(' · '))}</div></div>
+      <span class="faint">${icon('plus', 18)}</span></button>`).join('')}</section>
+    <p class="muted small" style="margin-top:12px">It goes at the end of the order (${rotLetter(order.length)}).</p>`, null, '', 'var(--water)');
 }
 
 const exNames = (list) => [...new Set((list ?? []).map((e) => normName(e.name)))].sort().join('|');
@@ -1834,7 +2286,7 @@ function saveWorkoutAsRoutine(wid) {
     if (linked) {
       if (!(di >= 0)) return true;
       next[di] = linked.id;
-      write(store.saveSettings({ plan: { days: next } }), `${linked.name} is now your ${DAY_NAMES[di]} routine`);
+      write(store.saveSettings({ plan: planWith({ days: next }) }), `${linked.name} is now your ${DAY_NAMES[di]} routine`);
       return true;
     }
     let name = clean(f.get('name'), 40) || workoutLabel(w);
@@ -1843,7 +2295,7 @@ function saveWorkoutAsRoutine(wid) {
     write(store.set('routines', id, { name, exercises, createdAt: Date.now(), fromWorkout: w.id }));
     if (di >= 0) {
       next[di] = id;
-      write(store.saveSettings({ plan: { days: next } }), `${name} saved · every ${DAY_NAMES[di]}`);
+      write(store.saveSettings({ plan: planWith({ days: next }) }), `${name} saved · every ${DAY_NAMES[di]}`);
     } else toast(`${name} saved to your routines`);
     return true;
   }, linked ? 'Done' : 'Save', 'var(--water)');
@@ -1858,7 +2310,7 @@ function planFromWorkout(i, wid, btn) {
   const existing = routineForWorkout(w);
   if (existing) {
     const days = planDays(); days[i] = existing.id;
-    write(store.saveSettings({ plan: { days } }), `${existing.name} is now your ${DAY_NAMES[i]} routine`);
+    write(store.saveSettings({ plan: planWith({ days }) }), `${existing.name} is now your ${DAY_NAMES[i]} routine`);
     closeSheet();
     return;
   }
@@ -1869,7 +2321,7 @@ function planFromWorkout(i, wid, btn) {
   const id = makeId();
   const days = planDays(); days[i] = id;
   write(store.set('routines', id, { name, exercises, createdAt: Date.now(), fromWorkout: w.id }));
-  write(store.saveSettings({ plan: { days } }), `Saved as your ${DAY_NAMES[i]} routine`);
+  write(store.saveSettings({ plan: planWith({ days }) }), `Saved as your ${DAY_NAMES[i]} routine`);
   closeSheet();
 }
 
@@ -1904,7 +2356,7 @@ function planDaySheet(i) {
   `, (form, f) => {
     const next = [...days];
     next[i] = f.get('routine') || null;
-    write(store.saveSettings({ plan: { days: next } }), next[i] === 'rest' ? `${DAY_NAMES[i]}: rest day` : next[i] ? `${DAY_NAMES[i]}: ${routineById(next[i])?.name}` : `${DAY_NAMES[i]}: not planned`);
+    write(store.saveSettings({ plan: planWith({ days: next }) }), next[i] === 'rest' ? `${DAY_NAMES[i]}: rest day` : next[i] ? `${DAY_NAMES[i]}: ${routineById(next[i])?.name}` : `${DAY_NAMES[i]}: not planned`);
   }, 'Save', 'var(--water)');
 }
 
@@ -2049,14 +2501,15 @@ async function sendShareRoutine(btn) {
         if (withDays) {
           const mine = store.data.settings.plan?.days;
           const next = Array.from({ length: 7 }, (_, i) => (days.includes(i) ? routine.id : (Array.isArray(mine) ? mine[i] ?? null : null)));
-          await (store._saveSettings ?? store.saveSettings)({ plan: { days: next } });
+          await (store._saveSettings ?? store.saveSettings)({ plan: { ...(store.data.settings.plan ?? {}), days: next } });
         }
       } else {
         await store.memberWrite(uid, 'set', 'routines', routine.id, copy);
         if (withDays) {
-          const theirs = (await memberData(uid, true)).settings.plan?.days;
+          const theirPlan = (await memberData(uid, true)).settings.plan ?? {};
+          const theirs = theirPlan.days;
           const next = Array.from({ length: 7 }, (_, i) => (days.includes(i) ? routine.id : (Array.isArray(theirs) ? theirs[i] ?? null : null)));
-          await store.memberSettings(uid, { plan: { days: next } });
+          await store.memberSettings(uid, { plan: { ...theirPlan, days: next } });
         }
         memberCache.delete(uid);
       }
@@ -2156,7 +2609,7 @@ function saveRoutine() {
     write(store.set('routines', id, { name, exercises, createdAt: Date.now() }), 'Routine created');
     if (d.forDay !== null) {
       const days = planDays(); days[d.forDay] = id;
-      write(store.saveSettings({ plan: { days } }));
+      write(store.saveSettings({ plan: planWith({ days }) }));
     }
   }
   routineDraft = null;
@@ -2192,7 +2645,7 @@ document.addEventListener('input', (e) => {
 });
 
 /** Start a live gym session with a routine's exercises already added. */
-function startRoutine(id) {
+function startRoutine(id, message = null) {
   const r = routineById(id);
   if (!r) return;
   if (activeSession()) { go('session'); return; }
@@ -2201,7 +2654,7 @@ function startRoutine(id) {
     muscles: routineMuscles(r),
     exercises: r.exercises.map((e) => ({ name: e.name, muscle: e.muscle, sets: [], target: { sets: e.sets, reps: e.reps, ...(e.repsList ? { repsList: e.repsList } : {}) }, ...(typeof e.timed === 'boolean' ? { timed: e.timed } : {}), ...(e.link ? { link: true } : {}) })),
     minutes: 0, intensity: 'Medium', calories: 0, steps: 0, notes: '',
-  }), `${r.name} started`);
+  }), message ?? `${r.name} started`);
   route = 'session';
   animateNext = true;
   history.replaceState(null, '', '#session');
@@ -2396,7 +2849,7 @@ function setEvents() {
       const m = musclesFor(e.name, muscleOf(e));
       if (!m.p.length && !m.s.length) continue;
       const timed = isTimed(e);
-      for (const s of workSets(e)) if ((s.reps || 0) > 0) out.push({ at: s.at ?? w.at, kg: timed ? 0 : s.kg || 0, reps: timed ? 10 : s.reps || 0, m, name: e.name, live: isActive(w) });
+      for (const s of workSets(e)) if ((s.reps || 0) > 0) out.push({ at: s.at ?? w.at, kg: timed ? 0 : s.kg || 0, reps: timed ? 10 : s.reps || 0, m, name: e.name, live: isActive(w), rpe: s.rpe });
     }
   }
   return out;
@@ -2442,7 +2895,7 @@ function regionSets(start, end) {
 }
 function plannedRegionSets(weeks) {
   const counts = Object.fromEntries(MAP_REGIONS.map((r) => [r.id, 0]));
-  for (const id of planDays()) for (const e of routineById(id)?.exercises ?? []) addSets(counts, musclesFor(e.name, e.muscle), e.sets * weeks);
+  for (const r of plannedRoutines()) for (const e of r.exercises ?? []) addSets(counts, musclesFor(e.name, e.muscle), e.sets * weeks);
   return counts;
 }
 const fmtSets = (v) => String(Math.round(v * 10) / 10);
@@ -2482,7 +2935,7 @@ function fatigueLoads(now = Date.now()) {
     const ageH = (now - ev.at) / 3600000;
     if (ageH < 0 || ageH > 240) continue;
     for (const [list, w] of [[ev.m.p, 1], [ev.m.s, 0.5]]) {
-      for (const r of list) loads[r] += w * Math.exp(-ageH / (RECOVERY_H[r] ?? 30));
+      for (const r of list) loads[r] += w * rpeFactor(ev.rpe) * Math.exp(-ageH / (RECOVERY_H[r] ?? 30));
     }
   }
   return loads;
@@ -2693,6 +3146,36 @@ document.addEventListener('input', (e) => {
 });
 
 /** The "Today" line under the Recovery ring: what's on for today. */
+/* ---------- Smart swap: today's routine works tired muscles → suggest a fresh one ---------- */
+
+/** How tired a routine's main muscles are: share of its sets on muscles ≥ 60% fatigued, set-weighted average, worst muscle. */
+function routineFatigue(r, loads = fatigueLoads()) {
+  let total = 0; let tired = 0; let sumF = 0; let worst = null;
+  for (const e of r?.exercises ?? []) {
+    if (isCardio(e)) continue;
+    const main = musclesFor(e.name, e.muscle).p.filter((x) => x !== 'neck');
+    if (!main.length) continue;
+    const [reg, f] = main.map((x) => [x, fatiguePct(loads[x])]).sort((a, b) => b[1] - a[1])[0];
+    const n = Math.max(1, Number(e.sets) || 1);
+    total += n; sumF += f * n;
+    if (f >= 60) tired += n;
+    if (!worst || f > worst[1]) worst = [reg, f];
+  }
+  return { total, share: total ? tired / total : 0, avg: total ? sumF / total : 0, worst };
+}
+/** When the planned routine mainly works muscles ≥ 60% fatigued, the freshest other routine (or null). */
+function swapSuggestion(planned) {
+  if (!planned) return null;
+  const loads = fatigueLoads();
+  const cur = routineFatigue(planned, loads);
+  if (!cur.total || cur.share < 0.5) return null;
+  const alt = sortedRoutines().filter((r) => r.id !== planned.id)
+    .map((r) => ({ r, f: routineFatigue(r, loads) }))
+    .filter((x) => x.f.total && x.f.share === 0 && x.f.avg < 30)
+    .sort((a, b) => a.f.avg - b.f.avg)[0];
+  return alt ? { worst: cur.worst, alt: alt.r } : null;
+}
+
 function todayPlanLine(rec) {
   const live = activeSession();
   if (live) return '';
@@ -2703,15 +3186,20 @@ function todayPlanLine(rec) {
   }
   if (rec.planned) {
     const fresh = rec.targets.length ? rec.targets.map((r) => `${regionById(r)?.name ?? r} ${fatiguePct(fatigueLoads()[r])}%`).slice(0, 2).join(' · ') : '';
+    const swap = viewing ? null : swapSuggestion(rec.planned);
     return `<div class="today-line">
-      <span><b>Today: ${esc(rec.planned.name)}</b>${fresh ? `<small>Fatigue: ${esc(fresh)}</small>` : ''}</span>
+      <span><b>${isRotation() ? 'Next' : 'Today'}: ${esc(rec.planned.name)}</b>${isRotation() ? `<small>${rotLetter(rotationOrder().indexOf(rec.planned.id))} in your rotation${fresh ? ` · Fatigue: ${esc(fresh)}` : ''}</small>` : fresh ? `<small>Fatigue: ${esc(fresh)}</small>` : ''}</span>
       <button class="btn tint press" style="--c:var(--train)" data-action="start-routine" data-id="${esc(rec.planned.id)}">${icon('bolt', 16, 2.2)}Start</button>
-    </div>`;
+    </div>
+    ${swap ? `<button type="button" class="swap-line press" data-action="swap-today" data-id="${esc(swap.alt.id)}">
+      <span class="swap-ic">${icon('swap', 16, 2.2)}</span>
+      <span class="swap-txt"><b>${esc(regionById(swap.worst[0])?.name ?? 'Muscles')} ${swap.worst[1]}% fatigued → do ${esc(swap.alt.name)} today instead</b>
+        <small>Only today changes. Your weekly plan stays the same.</small></span>
+      <span class="pill swap-pill">Swap</span></button>` : ''}`;
   }
   const tired = rec.worst && rec.worst[1] >= 30 ? `${regionById(rec.worst[0])?.name} recovering (${rec.worst[1]}%)` : 'everything fresh';
-  const restToday = planDays()[dayIndex()] === 'rest';
   return `<div class="today-line">
-    <span><b>${restToday ? 'Rest day' : 'No plan today'}</b><small>${esc(tired)}</small></span>
+    <span><b>${restToday() ? 'Rest day' : 'No plan today'}</b><small>${esc(tired)}</small></span>
     <button class="btn ghost press" data-action="start-session">${icon('gym', 16)}Train anyway</button>
   </div>`;
 }
@@ -3035,7 +3523,10 @@ function aiContext() {
   if (top.length) L.push(`Best lifts (est. 1RM from best set): ${top.map((x) => `${x.name} ${r1(x.e1)} kg (${fmtKg(x.kg)}×${x.reps}, ${fmtDate(x.at)})`).join('; ')}.`);
 
   const days = planDays();
-  if (days.some(Boolean)) {
+  if (isRotation() && rotationOrder().length) {
+    L.push('', '## Plan (rotation, any weekday)', `Order: ${rotationOrder().map((id, i) => `${rotLetter(i)} ${routineById(id).name}`).join(' → ')}. Next: ${rotationNext()?.name}. About ${rotationPerWeek()} gym sessions a week.`);
+    for (const r of sortedRoutines()) L.push(`- ${r.name}: ${r.exercises.map((e) => `${e.name} ${e.sets}×${repsText(e)}`).join(', ')}`);
+  } else if (days.some(Boolean)) {
     L.push('', '## Weekly plan', DAY_NAMES.map((n, i) => `${n}: ${days[i] === 'rest' ? 'rest' : routineById(days[i])?.name ?? 'not planned'}`).join(', '));
     for (const r of sortedRoutines()) L.push(`- ${r.name}: ${r.exercises.map((e) => `${e.name} ${e.sets}×${repsText(e)}`).join(', ')}`);
   } else L.push('', '## Weekly plan', 'No plan set up yet.');
@@ -3465,9 +3956,11 @@ function sessionView() {
         return `<div class="set-row ${x.warm ? 'is-warm' : ''}">${cardio ? `<span class="set-no num">${no}</span>`
           : `<button type="button" class="set-no num press" data-action="session-warm" data-i="${i}" data-j="${j}" aria-pressed="${Boolean(x.warm)}" aria-label="${x.warm ? 'Warm-up set: tap to count it as a working set' : `Set ${no}: tap to mark as warm-up`}">${no}</button>`}
           <span class="set-val num">${esc(setText(e, x))}${x.warm ? ' <small>warm-up</small>' : ''}</span>
-          <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>`;
+          ${x.rpe && !x.warm ? `<button type="button" class="rpe-tag r${x.rpe} press" data-action="session-rpe" data-i="${i}" data-j="${j}" data-v="0" aria-label="Effort: ${rpeLabel(x.rpe)}. Tap to clear">${rpeLabel(x.rpe)}</button>` : ''}
+          <button class="x-btn press" data-action="session-del-set" data-i="${i}" data-j="${j}" aria-label="Delete set ${no}">${icon('x', 16)}</button></div>${
+  !cardio && !x.warm && !x.rpe && j === sets.length - 1 && Date.now() - (x.at ?? 0) < 15 * 60000 ? `<div class="rpe-row" role="group" aria-label="How hard was set ${no}?"><span>How hard?</span>${RPE_OPTS.map(([v, l]) => `<button type="button" class="rpe-opt r${v} press" data-action="session-rpe" data-i="${i}" data-j="${j}" data-v="${v}">${l}</button>`).join('')}</div>` : ''}`;
       }).join('')}
-      </div>${!cardio && sets.length === 1 && !sets[0].warm ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
+      </div>${!cardio && sets.length === 1 && !sets[0].warm && sets[0].rpe ? '<p class="set-hint">Tap a set number to mark it as a warm-up</p>' : ''}` : ''}
       ${(() => { const p = progressionFor(e, s.id, work.length); return p ? `<button type="button" class="prog-chip press ${p.up ? 'up' : p.down ? 'down' : 'stay'}" data-action="use-set" data-i="${i}" data-kg="${p.kg}" data-reps="${p.reps}">${icon(p.up ? 'up' : p.down ? 'down' : 'check', 14, 2.4)}<b>${esc(p.text)}</b><span>${esc(p.why)}</span></button>` : ''; })()}
       <div class="log-row ${cardio ? 'cardio' : ''}">
         ${cardio ? '' : `<div class="num-field">
@@ -3863,7 +4356,7 @@ function startSessionSheet() {
       <div class="row-main"><div class="row-title">${esc(r.name)}</div><div class="row-sub">${esc(`${routineMuscles(r).join(' · ')} · ${plural(r.exercises.length, 'exercise')}`)}</div></div>
       <span class="faint">${icon('right', 18)}</span></button>`;
   openSheet('Start workout', `
-    ${planned ? `<span class="label">Today's plan</span>${routineBtn(planned, true)}` : ''}
+    ${planned ? `<span class="label">${isRotation() ? 'Next in your rotation' : "Today's plan"}</span>${routineBtn(planned, true)}` : ''}
     ${others.length ? `<span class="label">${planned ? 'Or another routine' : 'Your routines'}</span><section class="card">${others.map((r) => routineBtn(r, false)).join('')}</section>` : ''}
     <div class="detail-hero" style="${planned || others.length ? 'margin-top:18px' : ''}"><div class="tile-icon" style="--c:var(--train)">${icon('gym', 28)}</div>
       <h3>${planned || others.length ? 'Or pick muscles' : 'What are you training today?'}</h3>
@@ -3948,6 +4441,20 @@ function logSet(i) {
   supersetNext(s.exercises, i);
 }
 
+/** Rate how hard a set felt (v = 0 clears it). Optional, one tap, never blocks logging. */
+function setRpe(i, j, v) {
+  const s = activeSession();
+  const st = s?.exercises?.[i] && exSets(s.exercises[i])[j];
+  if (!st) return;
+  const exercises = s.exercises.map((x, k) => (k === i ? { ...x, sets: exSets(x).map((y, n) => {
+    if (n !== j) return y;
+    const { rpe, ...rest } = y;
+    return v ? { ...rest, rpe: v } : rest;
+  }) } : x));
+  write(store.update('workouts', s.id, { exercises }));
+  if (navigator.vibrate) navigator.vibrate(6);
+}
+
 /** How much to add: dumbbells 2 kg, big leg lifts 5 kg, everything else 2.5 kg. */
 function progressionStep(e) {
   const eq = equipmentOf(e.name);
@@ -3970,6 +4477,9 @@ function progressionFor(e, sid, j) {
   const plan = e.target ? repsPerSet({ sets: e.target.sets, reps: e.target.reps, repsList: e.target.repsList }) : null;
   const inc = progressionStep(e);
   const reps = plan?.[j] ?? ref.reps;
+  // A set rated Max last time: hold the weight until it feels lighter.
+  const maxed = plan ? sets.some((x) => x.rpe >= 10) : ref.rpe >= 10;
+  if (maxed) return { up: false, kg: ref.kg, reps, text: `Stay at ${fmtKg(ref.kg)} kg`, why: 'last time was max effort' };
   if (plan) {
     const hit = sets.length >= plan.length && plan.every((r, k) => (sets[k]?.reps ?? 0) >= r);
     return hit
@@ -4442,7 +4952,7 @@ function settingsSheet() {
       <div class="row-main"><div class="row-title">Members console</div>
         <div class="row-sub">${memberList ? plural(memberList.length, 'member') : 'See everyone'} · read only · Money stays private</div></div>
       <span class="faint">${icon('right', 18)}</span></button>` : store.mode === 'cloud' ? `<span class="label">Privacy</span>
-    <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner can see your workouts, sleep, weight, goals and plans to help you train. Your <b>Money</b> section stays private.</p></section>` : ''}
+    <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner can see your workouts, sleep, weight, goals and plans to help you train, and can leave you short notes. Your <b>Money</b> section stays private.</p></section>` : ''}
     ${whoopSettings()}
     <span class="label">Body diagrams</span>
     <div class="seg-tabs" role="tablist">${[['male', 'Male'], ['female', 'Female']].map(([v, l]) => `
@@ -4461,6 +4971,7 @@ function settingsSheet() {
     <div class="stack" style="margin-top:14px;gap:10px">
       ${store.mode === 'cloud' ? `<button type="button" class="btn ghost press" data-action="copy-uid">${icon('copy', 18)}Copy my User ID</button>` : ''}
       <button type="button" class="btn ghost press" data-action="export">${icon('download', 18)}Download a backup</button>
+      <p class="small muted backup-when">${icon(lastBackup() && Date.now() - lastBackup() < BACKUP_EVERY ? 'check' : 'clock', 14, 2.2)}${esc(backupAgo())}. Phones can’t back up files by themselves, so download one about once a week.</p>
       ${viewing ? '' : `<button type="button" class="btn ghost press" data-action="import">${icon('up', 18)}Restore from a backup</button>`}
       ${store.mode === 'cloud' ? `<button type="button" class="btn danger press" data-action="signout">${icon('logout', 18)}Sign out</button>` : ''}
     </div>
@@ -4487,6 +4998,28 @@ function exportBackup() {
   a.download = `life-tracker-backup-${toDateInput(Date.now())}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  // Remember when (in your own settings, even while looking at a member) for the weekly reminder.
+  write((store._saveSettings ?? store.saveSettings)({ lastBackup: Date.now(), backupSnooze: null }), 'Backup downloaded');
+}
+
+/* ---------- Weekly backup reminder (browsers can't save files by themselves) ---------- */
+const BACKUP_EVERY = 7 * 86400000;
+const lastBackup = () => Number(store.data.settings.lastBackup) || 0;
+const backupAgo = () => (lastBackup() ? `Last backup ${fmtAgo(lastBackup())}` : 'No backup yet');
+/** A gentle nudge on Today: no backup for a week (or never, once there's something worth saving). Later = ask again in a week. */
+function backupNudge() {
+  if (viewing) return '';
+  const s = store.data.settings;
+  const now = Date.now();
+  if (Number(s.backupSnooze) > now) return '';
+  const entries = sum(BACKUP_COLS, (c) => (store.data[c] ?? []).length);
+  if (lastBackup() ? now - lastBackup() < BACKUP_EVERY : entries < 10) return '';
+  return `<section class="card backup-nudge">
+    <span class="tile-icon" style="--c:var(--water)">${icon('download', 18)}</span>
+    <div class="row-main"><div class="row-title">${esc(backupAgo())}</div><div class="row-sub">Save a copy of your data once a week</div></div>
+    <div class="bn-actions"><button type="button" class="text-btn" data-action="backup-later">Later</button>
+      <button type="button" class="btn tint press" style="--c:var(--water)" data-action="export">${icon('download', 16, 2.2)}Download</button></div>
+  </section>`;
 }
 
 /**
@@ -4605,11 +5138,17 @@ const ACTIONS = {
   'session-add-ex': () => addExerciseSheet(),
   'session-pick': (el) => { closeSheet(); addExerciseToSession(el.dataset.name, el.dataset.muscle); },
   'session-log': (el) => logSet(Number(el.dataset.i)),
+  'chart-period': (el) => {
+    chartPeriod[el.dataset.k] = el.dataset.p;
+    try { localStorage.setItem('lt-chart-period', JSON.stringify(chartPeriod)); } catch { /* storage blocked */ }
+    render();
+  },
   'session-step': (el) => stepField(Number(el.dataset.i), el.dataset.f, Number(el.dataset.d)),
   'session-warm': (el) => toggleWarm(Number(el.dataset.i), Number(el.dataset.j)),
   'session-timed': (el) => toggleTimed(Number(el.dataset.i)),
   'session-link': (el) => toggleLink(Number(el.dataset.i)),
   'session-timer': (el) => toggleTimer(Number(el.dataset.i)),
+  'session-rpe': (el) => setRpe(Number(el.dataset.i), Number(el.dataset.j), Number(el.dataset.v)),
   'session-del-set': (el) => {
     const s = activeSession();
     if (!s) return;
@@ -4770,14 +5309,29 @@ const ACTIONS = {
   'lib-add-live': (el) => { closeSheet(); addExerciseToSession(el.dataset.name, el.dataset.muscle); go('session'); },
   // Plan
   'plan-tab': (el) => { planTab = el.dataset.t; render(); },
+  'note-write': () => noteSheet(),
+  'backup-later': () => write(store.saveSettings({ backupSnooze: Date.now() + BACKUP_EVERY }), 'We’ll remind you next week'),
+  'note-seen': (el) => write(store.update('notes', el.dataset.id, { seen: true, seenAt: Date.now() }), 'Thanks! Your coach will see you read it'),
+  'review-dismiss': (el) => write(store.saveSettings({ reviewSeen: el.dataset.k }), 'Review hidden until next week'),
   'plan-day': (el) => planDaySheet(Number(el.dataset.i)),
+  'plan-mode': (el) => setPlanMode(el.dataset.m),
+  'rot-add': () => rotationAddSheet(),
+  'rot-pick': (el) => { closeSheet(); const r = routineById(el.dataset.id); if (r) saveRotation([...rotationOrder().filter((id) => id !== r.id), r.id], `${r.name} added to the rotation`); },
+  'rot-remove': (el) => { const o = rotationOrder(); const r = routineById(o[Number(el.dataset.i)]); saveRotation(o.filter((_, k) => k !== Number(el.dataset.i)), r ? `${r.name} taken out of the rotation` : ''); },
+  'rot-move': (el) => {
+    const o = [...rotationOrder()]; const i = Number(el.dataset.i); const j = i + Number(el.dataset.d);
+    if (j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    saveRotation(o);
+  },
+  'rot-per-week': (el) => write(store.saveSettings({ plan: planWith({ perWeek: Number(el.dataset.n) }) }), `${el.dataset.n} gym sessions a week`),
   'routine-new': (el) => routineEditor(null, el.dataset.day !== undefined ? Number(el.dataset.day) : null),
   'routine-open': (el) => routineEditor(el.dataset.id),
   'routine-del': async (el) => {
     const r = routineById(el.dataset.id);
     if (!r || !(await askConfirm({ title: `Delete “${r.name}”?`, message: 'It’s removed from your plan too. Your logged workouts stay.' }))) return;
     const days = planDays().map((id) => (id === r.id ? null : id));
-    write(store.saveSettings({ plan: { days } }));
+    write(store.saveSettings({ plan: planWith({ days, order: rotationOrder().filter((id) => id !== r.id) }) }));
     write(store.remove('routines', r.id), 'Routine deleted');
     closeSheet();
   },
@@ -4802,6 +5356,7 @@ const ACTIONS = {
     rerenderRoutine();
   },
   'start-routine': (el) => { closeSheet(); startRoutine(el.dataset.id); },
+  'swap-today': (el) => { closeSheet(); const r = routineById(el.dataset.id); if (r) startRoutine(r.id, `Swapped: ${r.name} today · plan unchanged`); },
   // Muscle map
   'map-mode': (el) => { mapMode = el.dataset.t; mapShowAll = false; render(); },
   'map-scope': (el) => { mapScope = el.dataset.t; render(); },
@@ -5240,8 +5795,19 @@ function memberSummary(d) {
       sleep,
       rec: hasData ? recoveryStatus() : null,
       lastActive: Math.max(last?.at ?? 0, sleep?.at ?? 0, wt?.at ?? 0),
+      // Whole days since their last workout (null = never trained).
+      idleDays: last ? Math.round((startOfDay().getTime() - startOfDay(last.at).getTime()) / 864e5) : null,
     };
   });
+}
+
+const IDLE_DAYS = 5; // no workout for this many days → flagged in the Members console
+const isIdle = (x) => !x.live && x.idleDays !== null && x.idleDays >= IDLE_DAYS;
+/** Members who need a nudge first (longest without a workout on top), then never-trained, then by last opened. */
+function sortMembers(list, datas) {
+  const rows = list.map((m, i) => ({ m, d: datas[i], x: datas[i] ? memberSummary(datas[i]) : null }));
+  const rank = (r) => (!r.x ? 2 : isIdle(r.x) ? 0 : r.x.idleDays === null ? 1 : 2);
+  return rows.sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? b.x.idleDays - a.x.idleDays : 0) || (b.m.lastSeen || 0) - (a.m.lastSeen || 0));
 }
 
 const removeBtn = (m) => `<button type="button" class="member-remove press" data-action="member-remove" data-uid="${esc(m.uid)}" aria-label="Remove ${esc(m.email || 'member')} from the list">${icon('trash', 16)}</button>`;
@@ -5272,12 +5838,13 @@ function memberCard(m, d) {
   const x = memberSummary(d);
   const chips = [
     x.live ? `<span class="m-chip live">${icon('gym', 13, 2.2)}Training now</span>` : '',
-    x.last ? `<span class="m-chip">${icon(typeIcon(x.last.type), 13, 2)}${esc(x.last.title || x.last.type || 'Workout')} · ${esc(fmtAgo(x.last.at))}</span>` : '<span class="m-chip faint">No workouts yet</span>',
+    isIdle(x) ? `<span class="m-chip idle">${icon('alert', 13, 2.2)}No workout for ${x.idleDays} days</span>`
+      : x.last ? `<span class="m-chip">${icon(typeIcon(x.last.type), 13, 2)}${esc(x.last.title || x.last.type || 'Workout')} · ${esc(fmtAgo(x.last.at))}</span>` : '<span class="m-chip faint">No workouts yet</span>',
     x.sleep ? `<span class="m-chip">${icon('moon', 13, 2)}${fmtSleep(x.sleep.sleep)}</span>` : '',
     x.weight ? `<span class="m-chip">${icon('scale', 13, 2)}${fmtKg(x.weight)} kg</span>` : '',
     x.rec?.whoop?.strain != null ? `<span class="m-chip whoop">${icon('flame', 13, 2)}Strain ${x.rec.whoop.strain}</span>` : '',
   ].join('');
-  return `<div class="member-wrap"><button type="button" class="member-card card press" data-action="member-view" data-uid="${esc(m.uid)}">
+  return `<div class="member-wrap"><button type="button" class="member-card card press ${isIdle(x) ? 'is-idle' : ''}" data-action="member-view" data-uid="${esc(m.uid)}">
     <div class="member-top">
       <div class="avatar">${esc(memberName(m.email)[0])}</div>
       <div class="row-main"><div class="row-title">${esc(memberName(m.email))}</div>
@@ -5298,8 +5865,11 @@ async function membersConsole(fresh = false) {
       memberCache.clear();
     }
     const datas = await Promise.all(memberList.map((m) => memberData(m.uid).catch(() => null)));
+    const rows = sortMembers(memberList, datas);
+    const idle = rows.filter((r) => r.x && isIdle(r.x)).length;
     const html = memberList.length
-      ? `<div class="stack members">${memberList.map((m, i) => memberCard(m, datas[i])).join('')}</div>`
+      ? `${idle ? `<div class="idle-note">${icon('alert', 16, 2.2)}<span><b>${idle === 1 ? '1 member hasn’t' : `${idle} members haven’t`} trained in ${IDLE_DAYS}+ days.</b> They’re at the top.</span></div>` : ''}
+        <div class="stack members">${rows.map((r) => memberCard(r.m, r.d)).join('')}</div>`
       : emptyState('people', 'No members yet. A member shows up here after they open the app once.');
     const sheetBody = document.querySelector('#sheet-root .sheet[aria-label="Members"] .sheet-body');
     if (sheetBody) sheetBody.innerHTML = body(html);

@@ -310,6 +310,16 @@ svg { display: block; flex: none; }
 .col-days span { text-align: center; font-size: 11px; color: var(--text-3); font-weight: 500; }
 .col-days span.today { color: var(--text); font-weight: 700; }
 .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 13px; color: var(--text-3); }
+/* Period switch on the Today charts */
+.period-chart .card-head { align-items: center; gap: 8px; flex-wrap: wrap; }
+.pchips { display: flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); }
+.pchip { border: 0; background: none; color: var(--text-3); font: inherit; font-size: 12px; font-weight: 700; padding: 4px 8px; border-radius: 999px; min-width: 30px; }
+.pchip[aria-pressed="true"] { background: var(--surface-3); color: var(--text); }
+.cols.dense .col-bar { width: min(10px, 70%); border-radius: 2px 2px 0 0; }
+.cols.dense .col-val { font-size: 10px; overflow: visible; }
+.period-chart .col-days span { font-size: 10px; white-space: nowrap; overflow: visible; }
+.chart-sum { margin: 10px 0 0; font-size: 13px; color: var(--text-2); }
+.chart-sum b { color: var(--text); font-weight: 700; }
 
 .tip {
   position: absolute;
@@ -1654,3 +1664,107 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .whoop-actions .btn { width: auto; flex: 1; }
 .text-btn.danger { color: var(--critical); }
 .m-chip.whoop { color: var(--warning); }
+
+/* ---------- Weekly review (Today, Monday to Wednesday) ---------- */
+.review-card .card-head { align-items: flex-start; margin-bottom: 12px; }
+.review-card .eyebrow { display: inline-flex; align-items: center; gap: 5px; }
+.review-card .x-btn { margin: -6px -8px 0 0; }
+.rv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.rv-tile { min-width: 0; padding: 10px 6px 9px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); text-align: center; }
+.rv-val { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
+.rv-val small { font-size: 12px; font-weight: 600; color: var(--text-3); margin-left: 1px; }
+.rv-lbl { font-size: 11px; color: var(--text-2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-foot { margin-top: 6px; font-size: 11px; min-height: 18px; display: flex; justify-content: center; }
+.rv-foot .delta { font-size: 11px; padding: 1px 6px; white-space: nowrap; }
+.rv-line { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--text-2); line-height: 1.35; }
+.rv-line svg { flex: none; color: var(--warning); margin-top: 1px; }
+.rv-line b { color: var(--text); font-weight: 600; }
+.rv-line.good svg { color: var(--good); }
+.rv-sub { margin: 14px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); }
+.rv-short { display: flex; align-items: flex-start; gap: 9px; padding: 6px 0; font-size: 13px; color: var(--text-2); line-height: 1.35; }
+.rv-short b { color: var(--text); font-weight: 600; }
+.rv-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--warning); }
+
+/* ---------- "This week" strip (Today) ---------- */
+.tw-strip { display: grid; grid-template-columns: repeat(3, 1fr); padding: 4px; gap: 0; }
+.tw-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 10px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; line-height: 1.2; }
+.tw-cell + .tw-cell { border-left: 1px solid var(--line); }
+.tw-cell small { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tw-cell small svg { flex: none; color: var(--c); }
+.tw-cell b { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tw-cell b i { font-style: normal; font-size: 12px; color: var(--text-3); font-weight: 600; }
+.tw-cell b .tw-list { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; font-size: 13px; line-height: 1.25; }
+
+/* ---------- Body weight: 7-day average ---------- */
+.pchart.lc .pline.raw { stroke-width: 1.2; opacity: 0.45; }
+.pchart.lc .pavg { fill: none; stroke: var(--c); stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
+.pavg-key { display: flex; justify-content: flex-end; gap: 14px; margin: 2px 4px 0; font-size: 11px; color: var(--text-3); }
+.pavg-key span { display: inline-flex; align-items: center; gap: 5px; }
+.pavg-key i { display: inline-block; width: 14px; height: 0; border-top: 2.6px solid var(--c); border-radius: 2px; }
+.pavg-key i.k-raw { width: 6px; height: 6px; border: 0; border-radius: 50%; background: var(--c); opacity: 0.8; }
+.metric-trend { font-size: 11px; font-weight: 600; color: var(--s); white-space: nowrap; margin-top: 2px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.wk-note { margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+
+/* ---------- Smart swap (Today) ---------- */
+.swap-line { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 8px; padding: 11px 12px; text-align: left; font: inherit; color: inherit;
+  border-radius: 16px; border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent); background: color-mix(in srgb, var(--warning) 9%, var(--surface-2)); }
+.swap-ic { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; color: var(--warning); background: color-mix(in srgb, var(--warning) 16%, transparent); }
+.swap-txt { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.swap-txt b { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.swap-txt small { font-size: 11px; color: var(--text-3); }
+.swap-pill { flex: none; background: var(--warning); color: #1a1300; }
+
+/* ---------- Effort per set (RPE) ---------- */
+.rpe-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.rpe-row > span { font-size: 12px; color: var(--text-3); margin-right: 2px; white-space: nowrap; }
+.rpe-opt { flex: 1; min-width: 0; padding: 7px 0; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font: inherit; font-size: 12px; font-weight: 600; }
+.rpe-opt.r9, .rpe-tag.r9 { color: var(--warning); }
+.rpe-opt.r10, .rpe-tag.r10 { color: #ff7b7b; }
+.rpe-opt.r6, .rpe-tag.r6 { color: var(--good); }
+.rpe-tag { flex: none; padding: 3px 8px; border-radius: 999px; border: 0; background: var(--surface-3); color: var(--text-2); font: inherit; font-size: 11px; font-weight: 700; }
+
+/* ---------- Plan: rotation mode ---------- */
+.plan-mode { margin-bottom: 2px; }
+.rot-lead { margin: 2px 2px 0; }
+.rot-next .card-title { font-size: 19px; margin-top: 4px; }
+.rot-next .card-sub { margin-top: 2px; }
+.rot-row { gap: 10px; padding: 10px 6px 10px 14px; }
+.rot-row.is-next { border-color: color-mix(in srgb, var(--water) 45%, transparent); }
+.rot-letter { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; font-weight: 800; font-size: 14px;
+  color: var(--water); background: color-mix(in srgb, var(--water) 16%, transparent); }
+.rot-open { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 0; }
+.rot-ctrl { flex: none; display: flex; }
+.rot-ctrl .x-btn { padding: 6px 4px; }
+.rot-ctrl .x-btn:disabled { opacity: 0.25; }
+.rot-row .pill { padding: 4px 9px; font-size: 11px; background: var(--water); }
+
+/* ---------- Members console: inactive alerts ---------- */
+.m-chip.idle { color: #ff9b9b; font-weight: 600; background: color-mix(in srgb, var(--critical) 16%, transparent); }
+.member-card.is-idle { border-color: color-mix(in srgb, var(--critical) 40%, var(--line)); }
+.idle-note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border-radius: 14px; font-size: 13px; line-height: 1.35;
+  color: var(--text-2); background: color-mix(in srgb, var(--critical) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--critical) 30%, transparent); }
+.idle-note svg { flex: none; color: #ff7b7b; margin-top: 1px; }
+.idle-note b { color: var(--text); font-weight: 600; }
+
+/* ---------- Coach notes ---------- */
+.note-card { border-color: color-mix(in srgb, var(--train) 40%, var(--line)); background: linear-gradient(180deg, color-mix(in srgb, var(--train) 10%, transparent), transparent 70%), var(--surface); }
+.note-head { display: flex; align-items: center; gap: 10px; }
+.note-ic { flex: none; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; color: var(--train); background: color-mix(in srgb, var(--train) 16%, transparent); }
+.note-from { font-size: 14px; font-weight: 600; }
+.note-text { margin: 12px 0 0; font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-ok { margin-top: 14px; }
+.note-sent { padding: 10px 0; border-top: 1px solid var(--line); }
+.note-sent:first-of-type { border-top: 0; padding-top: 0; }
+.note-sent p { margin: 0 0 4px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-sent .note-seen { color: var(--good); display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
+
+/* ---------- Weekly backup reminder ---------- */
+.backup-nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px; }
+.backup-nudge .tile-icon { width: 36px; height: 36px; border-radius: 12px; }
+.backup-nudge .row-main { flex: 1 1 200px; min-width: 0; }
+.backup-nudge .row-sub { white-space: normal; }
+.bn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
+.bn-actions .text-btn { padding: 8px 10px; font-size: 14px; }
+.bn-actions .btn { width: auto; margin: 0; padding: 9px 16px; font-size: 14px; }
+.backup-when { display: flex; align-items: flex-start; gap: 6px; margin: -2px 4px 0; line-height: 1.35; }
+.backup-when svg { flex: none; margin-top: 1px; }

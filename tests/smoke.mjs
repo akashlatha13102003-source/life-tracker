@@ -9,11 +9,25 @@ const DAY = 864e5;
 const results = [];
 const appErrors = [];
 
-const browser = await chromium.launch();
+// CHROMIUM_PATH: optional, to use a browser already on this computer instead of Playwright's download.
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 const context = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
 const page = await context.newPage();
 page.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
+
+/**
+ * A page whose clock is fixed at `time` (for things that only show on some weekdays). It gets its own
+ * browser context, because a fixed clock applies to every page in a context. Close it with closeDated(p).
+ */
+async function datedPage(time) {
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
+  const p = await ctx.newPage();
+  p.on('pageerror', (e) => appErrors.push(`page error: ${e.message}`));
+  p.on('console', (m) => { if (m.type() === 'error' && !/vibrate|favicon|Failed to load resource/i.test(m.text())) appErrors.push(`console: ${m.text()}`); });
+  await p.clock.setFixedTime(time);
+  return p;
+}
 
 const sleep = (ms) => page.waitForTimeout(ms);
 async function check(name, fn) {
@@ -21,12 +35,12 @@ async function check(name, fn) {
 }
 function expect(cond, msg) { if (!cond) throw new Error(msg); }
 /** Puts sample data in the app (test mode) and opens a screen. */
-async function seed(data, hash = '#today') {
-  await page.goto(`${BASE}/`);
-  await page.evaluate(([k, d]) => { localStorage.clear(); localStorage.setItem(k, JSON.stringify(d)); }, [KEY, data]);
-  await page.goto(`${BASE}/?t=${Date.now()}${hash}`);
-  await page.waitForSelector('nav[aria-label="Sections"], .tabbar', { timeout: 15000 });
-  await sleep(600);
+async function seed(data, hash = '#today', p = page) {
+  await p.goto(`${BASE}/`);
+  await p.evaluate(([k, d]) => { localStorage.clear(); localStorage.setItem(k, JSON.stringify(d)); }, [KEY, data]);
+  await p.goto(`${BASE}/?t=${Date.now()}${hash}`);
+  await p.waitForSelector('nav[aria-label="Sections"], .tabbar', { timeout: 15000 });
+  await p.waitForTimeout(600);
 }
 /** Runs an app action the way a tap on a button with data-action would. */
 async function act(action, dataset = {}) {
@@ -172,6 +186,239 @@ await check('Plan shows a run on a day with no routine', async () => {
   await page.locator('[data-action="plan-tab"][data-t="schedule"]').click(); await sleep(400);
   const day0 = await page.locator('.plan-day').nth(dow === 0 ? 0 : 0).innerText();
   expect(/Run · 30 min/.test(day0), `Monday row: ${day0.replace(/\s+/g, ' ')}`);
+});
+
+// ---------------------------------------------------------------- weekly review (Monday to Wednesday)
+await check('Weekly review on Monday: plan done, PR, short muscles, sleep; hides when dismissed', async () => {
+  const mon = new Date(2026, 10, 30, 10, 0).getTime(); // Monday 30 Nov 2026, 10 am
+  const at = (daysBefore) => mon - daysBefore * DAY;
+  const w = (id, t, exercises) => ({ ...done(id, 0, exercises), at: t });
+  const push = { id: 'push', name: 'Push', createdAt: 1, exercises: [{ name: 'Incline dumbbell press', muscle: 'Chest', sets: 3, reps: 10 }, { name: 'Lateral raise', muscle: 'Shoulders', sets: 3, reps: 15 }] };
+  const data = {
+    routines: [push], settings: { plan: { days: ['push', null, null, 'push', null, null, null] } },
+    workouts: [
+      w('old', at(10), [ex('Bench press', 'Chest', [[60, 8], [60, 8]])]),
+      w('a', at(6), [ex('Incline dumbbell press', 'Chest', [[24, 10], [24, 10]]), ex('Bench press', 'Chest', [[65, 6]])]),
+      w('b', at(3), [ex('Incline dumbbell press', 'Chest', [[24, 10], [24, 10]]), ex('Lateral raise', 'Shoulders', [[8, 15], [8, 15]])]),
+    ],
+    checkins: [{ id: 'c1', day: '2026-11-25', at: at(5), sleep: 7 }, { id: 'c2', day: '2026-11-26', at: at(4), sleep: 8 }],
+  };
+  const p = await datedPage(mon);
+  try {
+    await seed(data, '#today', p);
+    const card = p.locator('.review-card');
+    expect(await card.count() === 1, 'review card shows on Monday');
+    const text = (await card.innerText()).replace(/\s+/g, ' ');
+    expect(/2\s*\/2 Workouts/.test(text) && /Plan done/.test(text), `sessions vs plan: ${text.slice(0, 120)}`);
+    expect(/New PR: Bench press 65 kg/.test(text), 'bench press PR listed');
+    expect(/Upper chest 5 of 6 sets: add incline work/.test(text), `under-trained line: ${text}`);
+    expect(/7h 30m/.test(text.replace(/\s/g, '')) || /7 ?h ?30 ?m/.test(text), 'average sleep 7 h 30 m');
+    await card.locator('[data-action="review-dismiss"]').click(); await p.waitForTimeout(500);
+    expect(await p.locator('.review-card').count() === 0, 'hidden after dismiss');
+    const seen = await p.evaluate((k) => JSON.parse(localStorage.getItem(k)).settings.reviewSeen, KEY);
+    expect(seen === '2026-11-23', `remembered for the week (${seen})`);
+    await p.clock.setFixedTime(mon + 3 * DAY); // Thursday: no review
+    await seed(data, '#today', p);
+    expect(await p.locator('.review-card').count() === 0, 'not shown on Thursday');
+  } finally { await p.context().close(); }
+});
+
+// ---------------------------------------------------------------- "This week" strip
+await check('This week strip: done of planned, trained / missed muscles, next session', async () => {
+  const wed = new Date(2026, 11, 2, 10, 0).getTime(); // Wednesday 2 Dec 2026
+  const w = (id, t) => ({ ...done(id, 0, [ex('Bench press', 'Chest', [[60, 8], [60, 8], [60, 8]])]), at: t });
+  const r = (id, name) => ({ id, name, createdAt: id === 'push' ? 1 : 2, exercises: [{ name: 'Bench press', muscle: 'Chest', sets: 3, reps: 8 }] });
+  const p = await datedPage(wed);
+  try {
+    await seed({ routines: [r('push', 'Push'), r('legs', 'Legs')], settings: { plan: { days: ['push', null, null, 'legs', null, null, null] } },
+      workouts: [w('a', wed - 2 * DAY), w('b', wed - 8 * DAY)] }, '#today', p);
+    const text = (await p.locator('.tw-strip').innerText()).replace(/\s+/g, ' ');
+    expect(/This week 1 of 2/.test(text), `done of planned: ${text}`);
+    expect(/Trained Chest/.test(text), `early in the week it lists trained muscles: ${text}`);
+    expect(/Next · Tomorrow Legs/.test(text), `next session: ${text}`);
+  } finally { await p.context().close(); }
+  // Friday: the slot switches to the groups not trained yet.
+  const fri = new Date(2026, 11, 4, 10, 0).getTime();
+  const p2 = await datedPage(fri);
+  try {
+    await seed({ workouts: [w('a', fri - 4 * DAY)], settings: {} }, '#today', p2);
+    const text = (await p2.locator('.tw-strip').innerText()).replace(/\s+/g, ' ');
+    expect(/Missed so far Back · Shoulders · Arms/.test(text), `late in the week it lists missed muscles: ${text}`);
+  } finally { await p2.context().close(); }
+});
+
+// ---------------------------------------------------------------- body weight trend
+await check('Weight: 7-day average line and "−0.4 kg this week"', async () => {
+  const kgs = [[11, 80.0], [9, 80.2], [3, 79.8], [1, 79.6]];
+  await seed({ weights: kgs.map(([d, kg], i) => ({ id: `k${i}`, at: now - d * DAY, kg })), settings: { weightGoal: 75 } });
+  const tile = (await page.locator('.metric[data-action="weight-open"]').innerText()).replace(/\s+/g, ' ');
+  expect(/−0\.4 kg \/ wk/.test(tile), `Today tile (short form): ${tile}`);
+  await page.evaluate(() => { location.hash = '#train'; }); await sleep(800);
+  expect(await page.locator('.pchart.lc .pavg').count() >= 1, 'average line drawn on the Body weight chart');
+  expect(/−0\.4 kg this week/.test(await page.locator('.bw-chips').innerText()), 'weekly change chip on the card');
+});
+
+// ---------------------------------------------------------------- smart swap
+await check('Smart swap: tired shoulders → start Legs today, plan unchanged', async () => {
+  const wed = new Date(2026, 11, 2, 10, 0).getTime(); // Wednesday 10 am; shoulders trained Tuesday 8 pm
+  const sh = { id: 'sh', name: 'Shoulders', createdAt: 1, exercises: [{ name: 'Overhead press', muscle: 'Shoulders', sets: 3, reps: 8 }, { name: 'Lateral raise', muscle: 'Shoulders', sets: 3, reps: 15 }] };
+  const legs = { id: 'legs', name: 'Legs', createdAt: 2, exercises: [{ name: 'Squat', muscle: 'Legs', sets: 4, reps: 8 }, { name: 'Leg curl', muscle: 'Legs', sets: 3, reps: 12 }] };
+  const ten = (kg, reps) => Array.from({ length: 10 }, () => [kg, reps]);
+  const plan = { days: [null, null, 'sh', null, 'legs', null, null] };
+  const p = await datedPage(wed);
+  try {
+    await seed({ routines: [sh, legs], settings: { plan },
+      workouts: [{ ...done('t', 0, [ex('Overhead press', 'Shoulders', ten(40, 8)), ex('Lateral raise', 'Shoulders', ten(10, 12))]), at: wed - 14 * 3600e3 }] }, '#today', p);
+    const swap = p.locator('[data-action="swap-today"]');
+    const text = (await swap.innerText()).replace(/\s+/g, ' ');
+    expect(/\d+% fatigued → do Legs today instead/.test(text), `swap text: ${text}`);
+    await swap.click(); await p.waitForTimeout(800);
+    const d = await p.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+    const live = d.workouts.find((w) => w.status === 'active');
+    expect(live?.routineId === 'legs', 'Legs session started');
+    expect(JSON.stringify(d.settings.plan) === JSON.stringify(plan), 'weekly plan unchanged');
+  } finally { await p.context().close(); }
+});
+
+// ---------------------------------------------------------------- effort per set (RPE)
+await check('Effort per set: one-tap rating, hold weight after Max, heavier fatigue', async () => {
+  const maxed = (rpe) => [[40, 12], [40, 12], [40, 12]].map(([kg, reps]) => ({ kg, reps, ...(rpe ? { rpe } : {}) }));
+  const past = (rpe) => ({ ...done('w1', 2, []), exercises: [{ name: 'Incline machine press', muscle: 'Chest', sets: maxed(rpe) }] });
+  await seed({ workouts: [past(10), live([ex('Incline machine press', 'Chest', [])])], settings: {} }, '#session');
+  const card = page.locator('.ex-card[data-ex="0"]');
+  const chip = await card.locator('.prog-chip').innerText();
+  expect(/Stay at 40 kg/.test(chip) && /max effort/.test(chip), `holds after a Max set: ${chip.replace(/\s+/g, ' ')}`);
+  await card.locator('input[data-f=kg]').fill('40'); await card.locator('input[data-f=reps]').fill('10');
+  await card.locator('[data-action="session-log"]').click(); await sleep(500);
+  expect(await card.locator('.rpe-row').count() === 1, 'rating row under the new set');
+  await card.locator('.rpe-row [data-v="9"]').click(); await sleep(500);
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.workouts.find((w) => w.id === 'live').exercises[0].sets[0].rpe === 9, 'saved as rpe 9');
+  expect(await card.locator('.rpe-row').count() === 0 && /Hard/.test(await card.locator('.rpe-tag').innerText()), 'row closes, set shows Hard');
+  // Same sets yesterday-ish: rated Max → upper chest more fatigued than unrated.
+  const upperChest = async (rpe) => {
+    await seed({ workouts: [{ ...past(rpe), at: now - 0.3 * DAY }], settings: {} }, '#train');
+    await page.locator('[data-action="map-mode"][data-t="fatigue"]').first().click(); await sleep(1200);
+    const text = await page.locator('.bm-fig').first().locator('xpath=ancestor::section[1]').innerText();
+    return Number((text.match(/Upper chest\s+(\d+)%/) ?? [])[1]);
+  };
+  const plain = await upperChest(0); const hard = await upperChest(10);
+  expect(hard > plain, `Max sets tire more (${hard}% vs ${plain}%)`);
+});
+
+// ---------------------------------------------------------------- rotation plans
+await check('Rotation plan: next after the last one done, shown on Plan and Today', async () => {
+  const rt = (id, name, exName, muscle, k) => ({ id, name, createdAt: k, exercises: [{ name: exName, muscle, sets: 3, reps: 8 }] });
+  const routines = [rt('push', 'Push', 'Bench press', 'Chest', 1), rt('pull', 'Pull', 'Barbell row', 'Back', 2), rt('legs', 'Legs', 'Squat', 'Legs', 3)];
+  // Fixed weekdays → Rotation: starts from the weekly plan's order.
+  await seed({ routines, settings: { plan: { days: ['push', null, 'pull', null, 'legs', null, null] } },
+    workouts: [{ ...done('w1', 2, [ex('Bench press', 'Chest', [[60, 8]])]), routine: 'Push', routineId: 'push' }] }, '#plan');
+  await page.locator('[data-action="plan-mode"][data-m="rotation"]').click(); await sleep(500);
+  let d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.settings.plan.mode === 'rotation' && d.settings.plan.order.join() === 'push,pull,legs', `order from the week: ${JSON.stringify(d.settings.plan)}`);
+  expect(d.settings.plan.days.join() === 'push,,pull,,legs,,', 'weekday plan kept for switching back');
+  let text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  expect(/Next: B Pull/i.test(text), `Plan shows Next: B (got ${text.slice(0, 200)})`);
+  await page.evaluate(() => { location.hash = '#today'; }); await sleep(600);
+  expect(/Next: Pull/.test(await page.locator('.today-line').first().innerText()), 'Today shows Next: Pull');
+  expect(/Next up\s+Pull/.test(await page.locator('.tw-strip').innerText()), 'This week strip shows the next one');
+  // Move Legs above Pull → Legs is next.
+  await page.evaluate(() => { location.hash = '#plan'; }); await sleep(500);
+  await page.locator('[data-action="rot-move"][data-i="2"][data-d="-1"]').click(); await sleep(500);
+  text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  expect(/Next: B Legs/i.test(text), 'reordered: Legs is next');
+  // Back to fixed weekdays and again to rotation: both plans survive.
+  await page.locator('[data-action="plan-mode"][data-m="fixed"]').click(); await sleep(400);
+  await page.locator('[data-action="plan-mode"][data-m="rotation"]').click(); await sleep(400);
+  d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.settings.plan.order.join() === 'push,legs,pull' && d.settings.plan.days[0] === 'push', 'both plans kept');
+});
+
+// ---------------------------------------------------------------- members console (sample members, test mode only)
+const DEMO = 'lt-demo-members';
+const demoMembers = () => [
+  { uid: 'm1', email: 'anna@example.com', lastSeen: now - 60000, data: { workouts: [done('a1', 1, [ex('Squat', 'Legs', [[80, 8]])])] } },
+  { uid: 'm2', email: 'ben@example.com', lastSeen: now - 3600e3, data: { workouts: [done('b1', 6, [ex('Bench press', 'Chest', [[60, 8]])])], expenses: [{ id: 'x', at: now, amount: 999, category: 'Food', payment: 'UPI', note: 'secret' }] } },
+  { uid: 'm3', email: 'cara@example.com', lastSeen: now - 7200e3, data: {} },
+];
+async function openMembers(members = demoMembers(), mine = { settings: {} }) {
+  await seed(mine);
+  await page.evaluate(([k, m]) => localStorage.setItem(k, JSON.stringify(m)), [DEMO, members]);
+  await page.goto(`${BASE}/?t=${Date.now()}#today`); await page.waitForSelector('.tabbar'); await sleep(800);
+  await act('members'); await sleep(900);
+}
+
+await check('Members console: inactive members flagged and on top', async () => {
+  await openMembers();
+  const cards = await page.locator('#sheet-root .member-card').allInnerTexts();
+  expect(cards.length === 3, `3 members listed (got ${cards.length})`);
+  expect(/Ben/.test(cards[0]) && /No workout for 6 days/.test(cards[0]), `Ben first and flagged: ${cards[0].replace(/\s+/g, ' ')}`);
+  expect(!/No workout for/.test(cards[1] + cards[2]), 'others not flagged');
+  expect(/1 member hasn’t trained in 5\+ days/.test(await page.locator('#sheet-root .idle-note').innerText()), 'summary line');
+});
+
+// ---------------------------------------------------------------- coach notes
+await check('Coach notes: admin sends, refusal is handled, member taps Got it', async () => {
+  await openMembers();
+  await act('member-view', { uid: 'm2' }); await sleep(800);
+  expect(!/secret|999/.test(await page.locator('main').innerText()), 'member Money stays hidden');
+  await page.locator('[data-action="note-write"]').click(); await sleep(400);
+  await page.locator('#sheet-root textarea[name=text]').fill('Great bench this week! Add 2.5 kg next time.');
+  await page.locator('#sheet-root button[type=submit]').click(); await sleep(800);
+  const saved = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)).find((m) => m.uid === 'm2').data.notes, DEMO);
+  expect(saved?.length === 1 && saved[0].seen === false && /Add 2\.5 kg/.test(saved[0].text), `note saved for Ben: ${JSON.stringify(saved)}`);
+  expect(/Not seen yet/.test(await page.locator('main').innerText()), 'admin sees it as not seen yet');
+  // The database refuses (here: member gone) → clear message and a Problems log entry, no crash.
+  await page.evaluate((k) => localStorage.setItem(k, '[]'), DEMO);
+  await page.locator('[data-action="note-write"]').click(); await sleep(400);
+  await page.locator('#sheet-root textarea[name=text]').fill('Second note');
+  await page.locator('#sheet-root button[type=submit]').click(); await sleep(800);
+  expect(/Couldn’t send the note/.test(await page.locator('#toast').innerText()), 'error toast shown');
+  const probs = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-problems') ?? '[]'));
+  expect(probs.some((x) => x.where === 'Coach note'), 'logged to the Problems log');
+  await page.evaluate(() => localStorage.removeItem('lt-problems'));
+  // Member side: the note shows on Today until "Got it".
+  await seed({ notes: [{ id: 'n1', text: 'Great bench this week! Add 2.5 kg next time.', at: now - 3600e3, from: 'Coach', seen: false }], settings: {} });
+  const card = page.locator('.note-card');
+  expect(await card.count() === 1 && /Add 2\.5 kg/.test(await card.innerText()), 'note card on Today');
+  await card.locator('[data-action="note-seen"]').click(); await sleep(500);
+  const d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.notes[0].seen === true && await page.locator('.note-card').count() === 0, 'marked seen and hidden');
+});
+
+// ---------------------------------------------------------------- weekly backup reminder
+await check('Backup reminder: shows after a week, Download clears it, Later snoozes', async () => {
+  const ws = Array.from({ length: 4 }, (_, i) => done(`b${i}`, i + 1, [ex('Bench press', 'Chest', [[60, 8]])]));
+  await seed({ workouts: ws, settings: { lastBackup: now - 9 * DAY } });
+  const nudge = page.locator('.backup-nudge');
+  expect(/Last backup 9 days ago/.test(await nudge.innerText()), 'nudge with the age of the last backup');
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), nudge.locator('[data-action="export"]').click()]);
+  expect(/life-tracker-backup-.*\.json/.test(download.suggestedFilename()), 'backup file downloaded');
+  await sleep(500);
+  let d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(Date.now() - d.settings.lastBackup < 60000 && await page.locator('.backup-nudge').count() === 0, 'saved the time, nudge gone');
+  await act('settings');
+  expect(/Last backup just now/.test(await page.locator('#sheet-root .backup-when').innerText()), 'Settings shows the last backup');
+  await act('sheet-close');
+  await seed({ workouts: ws, settings: { lastBackup: now - 9 * DAY } });
+  await page.locator('.backup-nudge [data-action="backup-later"]').click(); await sleep(500);
+  d = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+  expect(d.settings.backupSnooze > Date.now() + 6 * DAY && await page.locator('.backup-nudge').count() === 0, 'Later hides it for a week');
+});
+
+// ---------------------------------------------------------------- Today charts: 7D / 1M / 3M / 6M / 1Y
+await check('Today charts switch between 7D, 1M, 3M, 6M and 1Y', async () => {
+  await seed({ workouts: [done('w1', 2, [ex('Bench press', 'Chest', [[60, 8]])]), done('w2', 200, [ex('Bench press', 'Chest', [[50, 8]])])],
+    expenses: [{ id: 'x1', at: now - 3 * DAY, amount: 500, category: 'Food', payment: 'UPI', note: '' }, { id: 'x2', at: now - 150 * DAY, amount: 900, category: 'Food', payment: 'UPI', note: '' }], settings: {} });
+  const bars = async (k) => page.locator(`.period-chart[data-chart="${k}"] .col`).count();
+  for (const [p, n] of [['7d', 7], ['1m', 30], ['3m', 13], ['6m', 26], ['1y', 12]]) {
+    for (const k of ['train', 'money']) {
+      await page.locator(`[data-action="chart-period"][data-k="${k}"][data-p="${p}"]`).click(); await sleep(250);
+      expect(await bars(k) === n, `${k} ${p}: expected ${n} bars, got ${await bars(k)}`);
+    }
+  }
+  const sumText = await page.locator('.period-chart[data-chart="money"] .chart-sum').innerText();
+  expect(/Total ₹1,400/.test(sumText) && /a month/.test(sumText), `1Y spending summary: ${sumText}`);
 });
 
 // ---------------------------------------------------------------- no app errors along the way

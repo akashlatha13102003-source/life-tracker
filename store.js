@@ -2,14 +2,15 @@
 // otherwise a local "test mode" that saves in this browser only.
 import { firebaseConfig } from './firebase-config.js';
 
-const COLLECTIONS = ['workouts', 'expenses', 'water', 'goals', 'weights', 'routines', 'exercises', 'checkins', 'whoop'];
+// notes: short coach notes an admin leaves for a member (shown on the member's Today).
+const COLLECTIONS = ['workouts', 'expenses', 'water', 'goals', 'weights', 'routines', 'exercises', 'checkins', 'whoop', 'notes'];
 // What the owner can see of a member (Money stays private; the database rules enforce this too).
 const MEMBER_COLLECTIONS = COLLECTIONS.filter((c) => c !== 'expenses');
 const DEFAULT_SETTINGS = { budget: 20000, waterGoal: 3000, trainGoal: 45 };
 const FIREBASE_VERSION = '10.12.2';
 
 const emptyData = () => ({
-  workouts: [], expenses: [], water: [], goals: [], weights: [], routines: [], exercises: [], checkins: [], whoop: [], settings: { ...DEFAULT_SETTINGS },
+  workouts: [], expenses: [], water: [], goals: [], weights: [], routines: [], exercises: [], checkins: [], whoop: [], notes: [], settings: { ...DEFAULT_SETTINGS },
 });
 
 // A preview running on this computer (localhost) always uses test mode,
@@ -193,7 +194,7 @@ async function cloudStore(onChange) {
         uid: d.id, email: d.data().profile?.email ?? '', lastSeen: d.data().profile?.lastSeen ?? 0,
       }));
     },
-    // Admins can change a member's Plan: routines and the weekly schedule (settings.plan). Rules allow nothing else.
+    // Admins can change a member's Plan (routines, settings.plan) and leave coach notes. Rules allow nothing else.
     memberWrite(id, op, col, docId, obj) {
       const ref = F.doc(db, 'users', id, col, docId);
       if (op === 'set') return F.setDoc(ref, obj);

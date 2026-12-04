@@ -9,7 +9,8 @@ rules_version = '2';
 // Who can do what:
 // - Every member: full access to their own folder users/{their user id}/...
 // - Admins (the IDs in isOwner): read every member's data except Money (expenses),
-//   and change a member's routines and weekly schedule (settings.plan) only.
+//   change a member's routines and weekly schedule (settings.plan) only,
+//   and leave a member short coach notes (users/{id}/notes), which the member reads and marks as seen.
 // - Nobody else gets anything.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -35,7 +36,19 @@ service cloud.firestore {
       allow write: if isOwner();
     }
 
-    // Admins: read members' workouts, sleep, weight, goals, plans and WHOOP. Never their expenses.
+    // Admins: leave a short coach note for a member. The member reads it and marks it seen
+    // through their own-folder rule above. Admins can read notes through the read rule below.
+    match /users/{userId}/notes/{noteId} {
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['text', 'at', 'from', 'seen'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.seen == false;
+      allow delete: if isOwner();
+    }
+
+    // Admins: read members' workouts, sleep, weight, goals, plans, notes and WHOOP. Never their expenses.
     match /users/{userId}/{section}/{docId} {
       allow read: if isOwner() && section != 'expenses';
     }
