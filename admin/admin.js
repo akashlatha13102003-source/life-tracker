@@ -138,14 +138,28 @@ function render() {
   </div>`;
 }
 
+const svg = (p) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const EYE = svg('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>');
+const EYE_OFF = svg('<path d="M3 3l18 18M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3 3.7M6.5 7.6A16.5 16.5 0 0 0 2.5 12s3.5 6 9.5 6a9 9 0 0 0 4.3-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>');
+
 function renderLogin(message = '') {
   app.innerHTML = `<div class="login"><form id="login-form" novalidate>
     <h1>Life Tracker Admin</h1><p class="muted" style="margin:0 0 8px">Sign in with your Life Tracker account.</p>
     <input name="email" type="email" autocomplete="username" placeholder="Email" required>
-    <input name="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <div class="pw-wrap"><input name="password" type="password" autocomplete="current-password" placeholder="Password" required>
+      <button type="button" class="pw-eye" aria-label="Show password" aria-pressed="false">${EYE}</button></div>
     <p class="error">${esc(message)}</p>
     <button class="btn primary" type="submit">Sign in</button></form></div>`;
   const form = document.getElementById('login-form');
+  const eye = form.querySelector('.pw-eye');
+  eye.addEventListener('click', () => {
+    const show = form.password.type === 'password';
+    form.password.type = show ? 'text' : 'password';
+    eye.innerHTML = show ? EYE_OFF : EYE;
+    eye.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    eye.setAttribute('aria-pressed', String(show));
+    form.password.focus();
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     try { await store.signIn(form.email.value.trim(), form.password.value); } catch (err) { renderLogin(/password|credential|user/i.test(err?.code ?? '') ? 'Wrong email or password.' : String(err?.message ?? err)); }
