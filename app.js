@@ -811,7 +811,13 @@ function thisWeekStrip() {
   const cell = (ic, color, label, value, attrs = '') => `<${attrs ? 'button type="button"' : 'div'} class="tw-cell${attrs ? ' press' : ''}" style="--c:${color}" ${attrs}>
       <small>${icon(ic, 12, 2.4)}${esc(label)}</small><b class="num">${value}</b></${attrs ? 'button' : 'div'}>`;
   return `<section class="card tw-strip" aria-label="This week">
-    ${cell('gym', 'var(--train)', 'This week', `${gym}${planned ? `<i> of ${planned}</i>` : `<i> ${gym === 1 ? 'workout' : 'workouts'}</i>`}${other ? `<i> +${other}</i>` : ''}`)}
+    ${cell('gym', 'var(--train)', 'This week', (() => {
+      // "1 of 2" while behind, "2 of 2 ✓" when the plan is done, "3 ✓ +1 extra" when you did more than planned.
+      const tick = '<span class="tw-ok">✓</span>';
+      if (!planned) return `${gym}<i> ${gym === 1 ? 'workout' : 'workouts'}</i>${other ? `<i> +${other}</i>` : ''}`;
+      if (gym > planned) return `${gym} ${tick}<i> +${gym - planned} extra</i>`;
+      return `${gym}<i> of ${planned}</i>${gym === planned ? ` ${tick}` : ''}${other ? `<i> +${other}</i>` : ''}`;
+    })())}
     ${weekMusclesCell(cell)}
     ${next ? cell('calendar', 'var(--water)', next.when ? `Next · ${next.when}` : 'Next up', esc(next.routine.name), 'data-tab="plan"')
       : cell('calendar', 'var(--text-3)', 'Next', '<i>Not planned</i>', 'data-tab="plan"')}

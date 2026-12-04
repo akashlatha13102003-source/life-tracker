@@ -461,6 +461,22 @@ await check('Super admin assigns members; an admin sees only theirs; members see
   await act('sheet-close');
 });
 
+// ---------------------------------------------------------------- this week: more than planned
+await check('This week: "2 of 2 ✓" when the plan is done, "3 ✓ +1 extra" when you do more', async () => {
+  const wed = new Date(2026, 11, 2, 20, 0).getTime();
+  const r = (id, name) => ({ id, name, createdAt: id === 'push' ? 1 : 2, exercises: [{ name: 'Bench press', muscle: 'Chest', sets: 3, reps: 8 }] });
+  const w = (i) => ({ ...done(`x${i}`, 0, [ex('Bench press', 'Chest', [[60, 8], [60, 8]])]), at: wed - (2 - i) * DAY - 3600e3 });
+  for (const [n, re] of [[2, /This week 2 of 2 ✓/], [3, /This week 3 ✓ \+1 extra/]]) {
+    const p = await datedPage(wed);
+    try {
+      await seed({ routines: [r('push', 'Push'), r('legs', 'Legs')], settings: { plan: { days: ['push', null, null, 'legs', null, null, null] } },
+        workouts: Array.from({ length: n }, (_, i) => w(i + (3 - n))) }, '#today', p);
+      const text = (await p.locator('.tw-strip').innerText()).replace(/\s+/g, ' ');
+      expect(re.test(text), `${n} workouts: ${text}`);
+    } finally { await p.context().close(); }
+  }
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

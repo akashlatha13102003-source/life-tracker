@@ -1700,6 +1700,7 @@ body.viewing .tabbar [data-tab="money"] { display: none; }
 .tw-cell small svg { flex: none; color: var(--c); }
 .tw-cell b { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tw-cell b i { font-style: normal; font-size: 12px; color: var(--text-3); font-weight: 600; }
+.tw-cell b .tw-ok { color: var(--good); font-size: 15px; }
 .tw-cell b .tw-list { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; font-size: 13px; line-height: 1.25; }
 
 /* ---------- Body weight: 7-day average ---------- */
