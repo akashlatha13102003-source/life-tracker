@@ -298,6 +298,8 @@ const drafts = {};
 // Members console: while the owner views a member, the whole app shows that member's data, read only.
 let viewing = null; // { uid, email, data } or null
 let isOwner = false; // set when the database lets this account list members
+let role = null; // 'super' (sees everyone, manages admins) or 'admin' (sees only assigned members)
+let roles = null; // access/roles, loaded for the super admin (null = not available yet)
 let memberList = null;
 const memberCache = new Map(); // uid → that member's data (loaded once; Refresh reloads)
 const data = () => viewing?.data ?? store.data;
@@ -4951,9 +4953,11 @@ function settingsSheet() {
     <button type="button" class="row card press" data-action="members" style="padding:14px 16px">
       <div class="tile-icon" style="--c:var(--train)">${icon('people', 19)}</div>
       <div class="row-main"><div class="row-title">Members console</div>
-        <div class="row-sub">${memberList ? plural(memberList.length, 'member') : 'See everyone'} · read only · Money stays private</div></div>
+        <div class="row-sub">${role === 'admin' ? `Your ${plural(memberList?.length ?? 0, 'member')}` : memberList ? `Super admin · ${plural(memberList.length, 'member')}` : 'See everyone'} · Money stays private</div></div>
       <span class="faint">${icon('right', 18)}</span></button>` : store.mode === 'cloud' ? `<span class="label">Privacy</span>
-    <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner can see your workouts, sleep, weight, goals and plans to help you train, and can leave you short notes. Your <b>Money</b> section stays private.</p></section>` : ''}
+    <section class="card small muted privacy-note">${icon('lock', 16)}<p>The app owner${store.data.coach?.name ? ` and your coach` : ''} can see your workouts, sleep, weight, goals and plans to help you train, and can leave you short notes. Your <b>Money</b> section stays private.</p></section>` : ''}
+    ${!viewing && store.data.coach?.name ? `<span class="label">Your coach</span>
+    <section class="card row coach-card"><div class="avatar sm">${esc(store.data.coach.name[0])}</div><div class="row-main"><div class="row-title">${esc(store.data.coach.name)}</div><div class="row-sub">Looks after your training and can leave you notes</div></div></section>` : ''}
     ${whoopSettings()}
     <span class="label">Body diagrams</span>
     <div class="seg-tabs" role="tablist">${[['male', 'Male'], ['female', 'Female']].map(([v, l]) => `
@@ -5125,6 +5129,10 @@ const ACTIONS = {
   'whoop-disconnect': () => disconnectWhoop(),
   'member-view': (el) => viewMember(el.dataset.uid),
   'member-remove': (el) => removeMember(el.dataset.uid),
+  'admins': () => adminsSheet(),
+  'admin-add': () => adminAddSheet(),
+  'admin-assign': (el) => adminAssignSheet(el.dataset.uid),
+  'admin-remove': (el) => adminRemove(el.dataset.uid),
   'routine-share': (el) => openShareRoutine(el.dataset.id),
   'plan-from-workout': (el) => planFromWorkout(Number(el.dataset.i), el.dataset.w, el),
   'share-send': (el) => sendShareRoutine(el),
@@ -5765,13 +5773,124 @@ const hiddenMembers = () => store.data.settings?.hiddenMembers ?? {};
 const visibleMembers = (list) => list.filter((m) => !(hiddenMembers()[m.uid] >= (m.lastSeen || 0)));
 
 function checkOwner() {
-  isOwner = false; memberList = null; memberCache.clear();
+  isOwner = false; role = null; roles = null; memberList = null; memberCache.clear();
   if (!store.listMembers) return;
-  store.listMembers().then((list) => {
+  store.listMembers().then(async (list) => {
     isOwner = true;
+    role = list.scope === 'assigned' ? 'admin' : 'super';
     memberList = visibleMembers(list).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+    if (role === 'super' && store.getRoles) roles = await store.getRoles().catch(() => null);
     render();
-  }).catch(() => { /* not the owner: nothing to show */ });
+  }).catch(() => { /* not an admin: nothing to show */ });
+}
+
+/* ---------- Super admin: admins and the members each one manages ---------- */
+const adminOf = (uid) => Object.entries(roles?.admins ?? {}).find(([, a]) => (a.members ?? []).includes(uid))?.[0] ?? null;
+const coachChip = (m) => {
+  if (role !== 'super') return '';
+  const name = m.coach?.name ?? (adminOf(m.uid) ? roles.admins[adminOf(m.uid)].name : null);
+  return name ? `<span class="m-chip coach">${icon('people', 13, 2)}Coach: ${esc(name)}</span>` : '<span class="m-chip faint">No coach</span>';
+};
+const rolesMissing = () => roles === null;
+const NEED_RULES = 'The new Firebase rules aren’t live yet. Paste them in Firebase → Firestore → Rules, then try again.';
+
+function adminsSheet() {
+  if (role !== 'super') return;
+  const all = memberList ?? [];
+  const name = (uid) => { const m = all.find((x) => x.uid === uid); return m ? memberName(m.email) : roles?.admins?.[uid]?.name ?? 'Admin'; };
+  const admins = Object.entries(roles?.admins ?? {});
+  openSheet('Admins', `
+    <p class="muted small" style="margin:0 0 12px">You’re the super admin: you see everyone. Each admin sees only the members you give them, with the same powers as now (read only, edit their plan, send notes, never their Money).</p>
+    ${rolesMissing() ? `<div class="idle-note">${icon('alert', 16, 2.2)}<span>${esc(NEED_RULES)}</span></div>` : ''}
+    <section class="card">${admins.length ? admins.map(([uid, a]) => `<div class="admin-row">
+        <div class="avatar sm">${esc(name(uid)[0])}</div>
+        <div class="row-main"><div class="row-title">${esc(name(uid))}</div><div class="row-sub">${plural((a.members ?? []).length, 'member')}</div></div>
+        <button type="button" class="btn ghost press admin-btn" data-action="admin-assign" data-uid="${esc(uid)}">Members</button>
+        <button type="button" class="x-btn press" data-action="admin-remove" data-uid="${esc(uid)}" aria-label="Remove ${esc(name(uid))} as admin">${icon('x', 16)}</button>
+      </div>`).join('') : emptyState('people', 'No admins yet. Make someone an admin, then choose their members.')}</section>
+    <button type="button" class="btn tint press" style="--c:var(--train);margin-top:12px" data-action="admin-add" ${rolesMissing() ? 'disabled' : ''}>${icon('plus', 18, 2.4)}Make someone an admin</button>
+  `, null, '', 'var(--train)');
+}
+
+function adminAddSheet() {
+  if (role !== 'super' || rolesMissing()) { toast(NEED_RULES, true); return; }
+  const taken = new Set(Object.keys(roles.admins ?? {}));
+  const people = (memberList ?? []).filter((m) => !taken.has(m.uid));
+  openSheet('Make an admin', `
+    <p class="muted small" style="margin:0 0 12px">Pick the person. Next you choose which members they look after.</p>
+    <section class="card">${people.map((m) => `<label class="row pick-row"><input type="radio" name="who" value="${esc(m.uid)}">
+      <div class="avatar sm">${esc(memberName(m.email)[0])}</div>
+      <div class="row-main"><div class="row-title">${esc(memberName(m.email))}</div><div class="row-sub">${esc(m.email)}</div></div>
+      <span class="pick-check">${icon('check', 18, 2.6)}</span></label>`).join('') || emptyState('people', 'Everyone is already an admin.')}</section>
+  `, (form, f) => {
+    const uid = f.get('who');
+    const m = (memberList ?? []).find((x) => x.uid === uid);
+    if (!m) { toast('Pick someone first', true); return false; }
+    const next = { ...roles, admins: { ...(roles.admins ?? {}), [uid]: { name: memberName(m.email), email: m.email, members: [] } } };
+    saveRoles(next, `${memberName(m.email)} is now an admin`).then((ok) => { if (ok) adminAssignSheet(uid); });
+    return true;
+  }, 'Next', 'var(--train)');
+}
+
+function adminAssignSheet(adminUid) {
+  if (role !== 'super' || rolesMissing()) { toast(NEED_RULES, true); return; }
+  const a = roles.admins?.[adminUid];
+  if (!a) return;
+  const people = (memberList ?? []).filter((m) => m.uid !== adminUid);
+  const others = (uid) => { const o = adminOf(uid); return o && o !== adminUid ? roles.admins[o].name : null; };
+  openSheet(`${a.name}’s members`, `
+    <p class="muted small" style="margin:0 0 12px">Tick the members ${esc(a.name)} looks after. A member has one coach, so ticking someone moves them from their current coach.</p>
+    <section class="card">${people.map((m) => `<label class="row pick-row"><input type="checkbox" name="m" value="${esc(m.uid)}" ${(a.members ?? []).includes(m.uid) ? 'checked' : ''}>
+      <div class="avatar sm">${esc(memberName(m.email)[0])}</div>
+      <div class="row-main"><div class="row-title">${esc(memberName(m.email))}</div><div class="row-sub">${others(m.uid) ? `Now with ${esc(others(m.uid))}` : esc(m.email)}</div></div>
+      <span class="pick-check">${icon('check', 18, 2.6)}</span></label>`).join('') || emptyState('people', 'No members yet.')}</section>
+  `, (form) => {
+    const picked = [...form.querySelectorAll('input[name=m]:checked')].map((x) => x.value);
+    const admins = {};
+    for (const [uid, x] of Object.entries(roles.admins ?? {})) admins[uid] = { ...x, members: uid === adminUid ? picked : (x.members ?? []).filter((id) => !picked.includes(id)) };
+    const before = new Set(a.members ?? []);
+    saveRoles({ ...roles, admins }, `${a.name}: ${plural(picked.length, 'member')}`).then(async (ok) => {
+      if (!ok) return;
+      // Members see their coach's name in Settings.
+      const coach = { uid: adminUid, name: a.name };
+      await Promise.all([
+        ...picked.map((id) => store.setCoach(id, coach)),
+        ...[...before].filter((id) => !picked.includes(id)).map((id) => store.setCoach(id, null)),
+      ]).catch((err) => { logProblem('Setting coach', err); toast(`Saved, but couldn’t update the coach name: ${err?.message ?? err}`, true); });
+      for (const m of memberList ?? []) {
+        if (picked.includes(m.uid)) m.coach = coach;
+        else if (before.has(m.uid)) m.coach = null;
+      }
+    });
+    return true;
+  }, 'Save', 'var(--train)');
+}
+
+async function adminRemove(adminUid) {
+  const a = roles?.admins?.[adminUid];
+  if (!a) return;
+  const ok = await askConfirm({ title: `Remove ${a.name} as admin?`, message: `${a.name} stops seeing their ${plural((a.members ?? []).length, 'member')}. Their own account and data stay as they are.`, yes: 'Remove' });
+  if (!ok) return;
+  const admins = { ...roles.admins };
+  delete admins[adminUid];
+  if (await saveRoles({ ...roles, admins }, `${a.name} is no longer an admin`)) {
+    await Promise.all((a.members ?? []).map((id) => store.setCoach(id, null))).catch((err) => logProblem('Setting coach', err));
+    for (const m of memberList ?? []) if ((a.members ?? []).includes(m.uid)) m.coach = null;
+    adminsSheet();
+  }
+}
+
+async function saveRoles(next, okMsg) {
+  try {
+    await store.setRoles(next);
+    roles = next;
+    toast(okMsg);
+    return true;
+  } catch (err) {
+    logProblem('Saving admins', err);
+    toast(/permission/i.test(err?.code ?? err?.message ?? '') ? NEED_RULES : `Couldn’t save: ${err?.message ?? err}`, true);
+    return false;
+  }
 }
 
 async function memberData(uid, fresh = false) {
@@ -5852,12 +5971,13 @@ function memberCard(m, d) {
         <div class="row-sub">${esc(m.email)} · opened app ${esc(fmtAgo(m.lastSeen))}</div></div>
       ${x.rec ? `<div class="m-rec" style="--c:${x.rec.color}"><strong class="num">${x.rec.score}%</strong><span>Recovery</span></div>` : ''}
     </div>
-    <div class="m-chips">${chips}${x.last ? `<span class="m-chip">${icon('calendar', 13, 2)}${plural(x.week, 'workout')} this week</span>` : ''}</div>
+    <div class="m-chips">${chips}${x.last ? `<span class="m-chip">${icon('calendar', 13, 2)}${plural(x.week, 'workout')} this week</span>` : ''}${coachChip(m)}</div>
   </button>${removeBtn(m)}</div>`;
 }
 
 async function membersConsole(fresh = false) {
-  const body = (inner) => `<p class="small muted members-lead">${icon('lock', 14)} Read only. Money stays private. Tap someone to open their app.</p>${inner}
+  const body = (inner) => `<p class="small muted members-lead">${icon('lock', 14)} ${role === 'admin' ? 'Your members' : 'Super admin · you see everyone'}. Read only, Money stays private. Tap someone to open their app.</p>
+    ${role === 'super' ? `<button type="button" class="row card press admins-link" data-action="admins"><div class="tile-icon" style="--c:var(--train)">${icon('people', 18)}</div><div class="row-main"><div class="row-title">Admins</div><div class="row-sub">${roles ? plural(Object.keys(roles.admins ?? {}).length, 'admin') : 'Set up after the new rules'} · choose who sees whom</div></div><span class="faint">${icon('right', 18)}</span></button>` : ''}${inner}
     <button type="button" class="btn ghost press" data-action="member-refresh" style="margin-top:14px">${icon('down', 18)}Refresh</button>`;
   openSheet('Members', body(`<div class="empty">Loading members…</div>`), null, '', 'var(--train)');
   try {

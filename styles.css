@@ -1627,6 +1627,13 @@ body.in-chat .frame { padding-bottom: calc(env(safe-area-inset-bottom) + 96px); 
 .share-days { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
 .share-days input { width: 20px; height: 20px; accent-color: var(--water); }
 .member-wrap { position: relative; }
+.admins-link { padding: 12px 14px; margin-bottom: 12px; }
+.admin-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.admin-row:last-child { border-bottom: 0; }
+.admin-btn { width: auto; margin: 0; padding: 8px 12px; font-size: 13px; }
+.m-chip.coach { color: var(--train); }
+.coach-card { padding: 12px 14px; gap: 12px; }
+.coach-card .row-sub { white-space: normal; }
 .member-wrap .m-chips { padding-right: 40px; }
 .member-remove { position: absolute; right: 8px; bottom: 8px; width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 10px; background: none; color: var(--text-3); }
 .member-remove:active, .member-remove:hover { color: var(--critical); background: var(--surface-2); }

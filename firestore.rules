@@ -1,56 +1,74 @@
 rules_version = '2';
 
-// Life Tracker database rules. This file is the same as the rules published in
-// Firebase console → Firestore Database → Rules, EXCEPT the admin User IDs:
-// the live rules have the real IDs, this public copy has placeholders.
-// If you paste this file into Firebase, put the real admin IDs back first
-// (Firebase → Authentication → Users → User UID), or admins lose the Members console.
+// Life Tracker database rules. Same as the rules published in Firebase console →
+// Firestore Database → Rules, EXCEPT the super admin User ID: the live rules have the real ID,
+// this public copy has a placeholder. Put the real ID back before pasting this into Firebase.
 //
 // Who can do what:
 // - Every member: full access to their own folder users/{their user id}/...
-// - Admins (the IDs in isOwner): read every member's data except Money (expenses),
-//   change a member's routines and weekly schedule (settings.plan) only,
-//   and leave a member short coach notes (users/{id}/notes), which the member reads and marks as seen.
+// - Super admin (the ID below, plus anyone added to access/roles.supers later): sees every member,
+//   and is the only one who can choose admins and which members each admin looks after.
+// - Admin (listed in access/roles.admins): only the members assigned to them. For those members:
+//   read everything except Money (expenses), change their routines and weekly schedule
+//   (settings.plan), and leave short coach notes.
 // - Nobody else gets anything.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner() {
-      return request.auth != null && request.auth.uid in ["ADMIN_USER_ID_1", "ADMIN_USER_ID_2"];
+    function signedIn() { return request.auth != null; }
+    function rolesPath() { return /databases/$(database)/documents/access/roles; }
+    function roles() { return get(rolesPath()).data; }
+    function isSuper() {
+      return signedIn() && (request.auth.uid == "SUPER_ADMIN_USER_ID"
+        || (exists(rolesPath()) && request.auth.uid in roles().get('supers', [])));
+    }
+    function isAdminOf(userId) {
+      return signedIn() && exists(rolesPath())
+        && userId in roles().get('admins', {}).get(request.auth.uid, {}).get('members', []);
+    }
+    function canManage(userId) { return isSuper() || isAdminOf(userId); }
+
+    // Who manages whom. Admins read it to find their members; only super admins change it.
+    match /access/roles {
+      allow read: if isSuper() || (signedIn() && request.auth.uid in resource.data.get('admins', {}));
+      allow write: if isSuper();
     }
 
     // A member's own data: full access (this also lets a member delete their account data).
     match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if signedIn() && request.auth.uid == userId;
     }
 
-    // Admins: list members and read their settings and profile; change only their weekly schedule.
+    // Member list: super admins list everyone; admins open only their own members one by one.
+    // Admins may change only the weekly schedule (settings.plan); super admins also set the coach name.
     match /users/{userId} {
-      allow read: if isOwner();
-      allow update: if isOwner()
+      allow list: if isSuper();
+      allow get: if canManage(userId);
+      allow update: if canManage(userId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settings'])
         && request.resource.data.get('settings', {}).diff(resource.data.get('settings', {})).affectedKeys().hasOnly(['plan']);
+      allow update: if isSuper()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['coach']);
     }
 
-    // Admins: create, edit and delete a member's routines.
+    // Create, edit and delete a member's routines.
     match /users/{userId}/routines/{docId} {
-      allow write: if isOwner();
+      allow write: if canManage(userId);
     }
 
-    // Admins: leave a short coach note for a member. The member reads it and marks it seen
-    // through their own-folder rule above. Admins can read notes through the read rule below.
+    // Short coach notes. The member reads them and marks them seen through their own-folder rule.
     match /users/{userId}/notes/{noteId} {
-      allow create: if isOwner()
+      allow create: if canManage(userId)
         && request.resource.data.keys().hasOnly(['text', 'at', 'from', 'seen'])
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0
         && request.resource.data.text.size() <= 500
         && request.resource.data.seen == false;
-      allow delete: if isOwner();
+      allow delete: if canManage(userId);
     }
 
-    // Admins: read members' workouts, sleep, weight, goals, plans, notes and WHOOP. Never their expenses.
+    // Read a member's workouts, sleep, weight, goals, plans, notes and WHOOP. Never their expenses.
     match /users/{userId}/{section}/{docId} {
-      allow read: if isOwner() && section != 'expenses';
+      allow read: if canManage(userId) && section != 'expenses';
     }
   }
 }

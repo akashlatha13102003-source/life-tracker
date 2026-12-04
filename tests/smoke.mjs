@@ -421,6 +421,45 @@ await check('Today charts switch between 7D, 1M, 3M, 6M and 1Y', async () => {
   expect(/Total ₹1,400/.test(sumText) && /a month/.test(sumText), `1Y spending summary: ${sumText}`);
 });
 
+// ---------------------------------------------------------------- super admin and admins
+await check('Super admin assigns members; an admin sees only theirs; members see their coach', async () => {
+  const members = [
+    { uid: 'm1', email: 'ravi@example.com', lastSeen: now, data: { workouts: [], settings: {} } },
+    { uid: 'm2', email: 'priya@example.com', lastSeen: now, data: { workouts: [], settings: {} } },
+    { uid: 'm3', email: 'arjun@example.com', lastSeen: now, data: { workouts: [], settings: {} } },
+  ];
+  const setDemo = async (extra) => {
+    await page.evaluate(([m, x]) => { localStorage.setItem('lt-demo-members', JSON.stringify(m)); Object.entries(x).forEach(([k, v]) => (v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v))); }, [members, extra]);
+    await page.reload(); await page.waitForSelector('nav[aria-label="Sections"]'); await sleep(700);
+  };
+  // Super admin: makes Ravi an admin with Priya and Arjun.
+  await seed({ settings: {} });
+  await setDemo({ 'lt-demo-roles': null, 'lt-demo-as': null });
+  await act('members'); await sleep(800);
+  expect(await page.locator('#sheet-root [data-action="admins"]').count() === 1, 'super admin sees the Admins entry');
+  await act('admin-add');
+  await page.locator('#sheet-root input[name=who][value="m1"]').check({ force: true });
+  await page.locator('#sheet-root button[type=submit]').first().click(); await sleep(800);
+  for (const id of ['m2', 'm3']) await page.locator(`#sheet-root input[name=m][value="${id}"]`).check({ force: true });
+  await page.locator('#sheet-root button[type=submit]').first().click(); await sleep(800);
+  const roles = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-roles')));
+  expect(JSON.stringify(roles.admins.m1.members) === '["m2","m3"]', `roles saved: ${JSON.stringify(roles)}`);
+  const coaches = await page.evaluate(() => JSON.parse(localStorage.getItem('lt-demo-members')).map((m) => m.coach?.name ?? '-'));
+  expect(JSON.stringify(coaches) === '["-","Ravi","Ravi"]', `coach names: ${coaches}`);
+  // Admin: sees only the assigned member, and no Admins entry.
+  await setDemo({ 'lt-demo-roles': JSON.stringify({ admins: { local: { name: 'Coach', members: ['m2'] } } }), 'lt-demo-as': 'admin' });
+  await act('members'); await sleep(800);
+  const names = await page.locator('#sheet-root .member-card .row-title').allInnerTexts();
+  expect(names.length === 1 && /Priya/.test(names[0]), `admin sees only Priya: ${names}`);
+  expect(await page.locator('#sheet-root [data-action="admins"]').count() === 0, 'admins cannot manage admins');
+  // Member: "Your coach" shows only when there is one.
+  await page.evaluate((k) => { const d = JSON.parse(localStorage.getItem(k)); d.coach = { uid: 'x', name: 'Bharat' }; localStorage.setItem(k, JSON.stringify(d)); localStorage.removeItem('lt-demo-as'); localStorage.removeItem('lt-demo-roles'); }, KEY);
+  await page.reload(); await page.waitForSelector('nav[aria-label="Sections"]'); await sleep(600);
+  await act('settings');
+  expect(/Bharat/.test(await page.locator('#sheet-root .coach-card').innerText()), 'Your coach card');
+  await act('sheet-close');
+});
+
 // ---------------------------------------------------------------- no app errors along the way
 await check('No app errors during the run', async () => {
   const logged = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('lt-problems')) ?? []; } catch { return []; } });

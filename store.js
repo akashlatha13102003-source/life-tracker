@@ -10,7 +10,7 @@ const DEFAULT_SETTINGS = { budget: 20000, waterGoal: 3000, trainGoal: 45 };
 const FIREBASE_VERSION = '10.12.2';
 
 const emptyData = () => ({
-  workouts: [], expenses: [], water: [], goals: [], weights: [], routines: [], exercises: [], checkins: [], whoop: [], notes: [], settings: { ...DEFAULT_SETTINGS },
+  workouts: [], expenses: [], water: [], goals: [], weights: [], routines: [], exercises: [], checkins: [], whoop: [], notes: [], coach: null, settings: { ...DEFAULT_SETTINGS },
 });
 
 // A preview running on this computer (localhost) always uses test mode,
@@ -30,6 +30,7 @@ function localStore(onChange) {
   const data = emptyData();
   for (const c of COLLECTIONS) data[c] = Array.isArray(saved?.[c]) ? saved[c] : [];
   data.settings = { ...DEFAULT_SETTINGS, ...(saved?.settings ?? {}) };
+  data.coach = saved?.coach ?? null;
 
   const persist = () => {
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { /* storage blocked */ }
@@ -59,7 +60,24 @@ function localStore(onChange) {
     async listMembers() {
       const demo = demoMembers();
       if (!demo.length) throw Object.assign(new Error('Not the owner'), { code: 'permission-denied' });
-      return demo.map(({ uid, email, lastSeen }) => ({ uid, email, lastSeen }));
+      const list = demo.map(({ uid, email, lastSeen, coach }) => ({ uid, email, lastSeen, coach: coach ?? null }));
+      if (demoAs() === 'admin') {
+        const ids = demoRoles().admins?.local?.members ?? [];
+        const mine = list.filter((m) => ids.includes(m.uid));
+        mine.scope = 'assigned';
+        return mine;
+      }
+      list.scope = 'all';
+      return list;
+    },
+    async getRoles() { return demoRoles(); },
+    async setRoles(roles) { localStorage.setItem('lt-demo-roles', JSON.stringify(roles)); },
+    async setCoach(id, coach) {
+      const all = demoMembers();
+      const m = all.find((x) => x.uid === id);
+      if (!m) throw new Error('Member not found');
+      if (coach) m.coach = coach; else delete m.coach;
+      localStorage.setItem('lt-demo-members', JSON.stringify(all));
     },
     async memberWrite(id, op, col, docId, obj) {
       const all = demoMembers();
@@ -89,6 +107,9 @@ function localStore(onChange) {
     },
   };
 }
+
+function demoRoles() { try { const r = JSON.parse(localStorage.getItem('lt-demo-roles')); return r && typeof r === 'object' ? r : {}; } catch { return {}; } }
+function demoAs() { try { return localStorage.getItem('lt-demo-as') === 'admin' ? 'admin' : 'super'; } catch { return 'super'; } }
 
 function demoMembers() {
   try { const d = JSON.parse(localStorage.getItem('lt-demo-members')); return Array.isArray(d) ? d : []; } catch { return []; }
@@ -148,6 +169,7 @@ async function cloudStore(onChange) {
           }
           unsubscribers.push(F.onSnapshot(userDoc(), (snap) => {
             data.settings = { ...DEFAULT_SETTINGS, ...(snap.data()?.settings ?? {}) };
+            data.coach = snap.data()?.coach ?? null;
             onChange();
           }, (err) => { console.error('settings', err); window.dispatchEvent(new CustomEvent('lt-problem', { detail: { where: 'Syncing settings', err } })); }));
         }
@@ -189,11 +211,32 @@ async function cloudStore(onChange) {
 
     // Members console (owner only). The database rules refuse these for everyone else.
     async listMembers() {
-      const snap = await F.getDocs(F.collection(db, 'users'));
-      return snap.docs.filter((d) => d.id !== uid).map((d) => ({
-        uid: d.id, email: d.data().profile?.email ?? '', lastSeen: d.data().profile?.lastSeen ?? 0,
-      }));
+      const row = (d) => ({ uid: d.id, email: d.data()?.profile?.email ?? '', lastSeen: d.data()?.profile?.lastSeen ?? 0, coach: d.data()?.coach ?? null });
+      try {
+        // Super admin: the rules let them list every member.
+        const snap = await F.getDocs(F.collection(db, 'users'));
+        const list = snap.docs.filter((d) => d.id !== uid).map(row);
+        list.scope = 'all';
+        return list;
+      } catch (err) {
+        // Admin: only the members the super admin assigned to them (access/roles).
+        const roles = await store.getRoles().catch(() => null);
+        const mine = roles?.admins?.[uid];
+        if (!mine) throw err;
+        const docs = await Promise.all((mine.members ?? []).map((id) => F.getDoc(F.doc(db, 'users', id)).catch(() => null)));
+        const list = docs.filter((d) => d?.exists()).map(row);
+        list.scope = 'assigned';
+        return list;
+      }
     },
+    // Who manages whom: { supers: [uid], admins: { adminUid: { name, email, members: [uid] } } }. Super admins write it.
+    async getRoles() {
+      const snap = await F.getDoc(F.doc(db, 'access', 'roles'));
+      return snap.exists() ? snap.data() : {};
+    },
+    setRoles: (roles) => F.setDoc(F.doc(db, 'access', 'roles'), roles),
+    // The coach a member sees in Settings ({ uid, name }), or none.
+    setCoach: (id, coach) => F.setDoc(F.doc(db, 'users', id), { coach: coach ?? F.deleteField() }, { merge: true }),
     // Admins can change a member's Plan (routines, settings.plan) and leave coach notes. Rules allow nothing else.
     memberWrite(id, op, col, docId, obj) {
       const ref = F.doc(db, 'users', id, col, docId);
